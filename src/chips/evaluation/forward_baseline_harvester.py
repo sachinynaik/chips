@@ -1,0 +1,121 @@
+"""Harvest forward-pilot evidence with the frozen baseline checkout's daemon."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+import json
+from pathlib import Path
+import subprocess
+import sys
+from typing import Any
+
+from chips.evaluation.environment import ReplayDatabaseTarget, replay_database_target
+from chips.evaluation.forward import ForwardTask
+from chips.evaluation.forward_baseline_environment import baseline_child_environment
+from chips.evaluation.runtime import ForwardTaskEvidence, ReplayRuntimeConfig
+
+
+BaselineProcessRunner = Callable[..., subprocess.CompletedProcess[str]]
+TargetFactory = Callable[[str, str], ReplayDatabaseTarget]
+FreshnessChecker = Callable[[str], None]
+MigrationRunner = Callable[[str], None]
+WorktreeRevisionResolver = Callable[[Path], str]
+
+_BASELINE_HARVESTER_PROGRAM = """
+import json
+import sys
+
+from chips.ops.harvest import build_daemon
+
+request = json.load(sys.stdin)
+daemon_kwargs = dict(request)
+database_url = daemon_kwargs.pop("database_url")
+repo_path = daemon_kwargs.pop("repo_path")
+backfill_limit = daemon_kwargs.pop("backfill_limit")
+daemon = build_daemon(database_url=database_url, repo_path=repo_path, **daemon_kwargs)
+count = daemon.run_once(limit=backfill_limit)
+sys.stdout.write(json.dumps({"harvested_count": count}, sort_keys=True))
+"""
+
+
+def _target_factory(database_url: str, task_id: str) -> ReplayDatabaseTarget:
+    return replay_database_target(database_url, task_id=task_id)
+
+
+def _resolve_worktree_revision(worktree: Path) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(worktree), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    revision = result.stdout.strip()
+    if not revision:
+        raise ValueError("baseline harvester revision resolver returned an empty revision")
+    return revision
+
+
+def provision_forward_evidence_in_baseline(
+    task: ForwardTask,
+    *,
+    worktree: Path,
+    config: ReplayRuntimeConfig,
+    environment: Mapping[str, str],
+    daemon_kwargs: Mapping[str, Any],
+    assert_fresh: FreshnessChecker,
+    migrate: MigrationRunner,
+    target_factory: TargetFactory = _target_factory,
+    run_process: BaselineProcessRunner = subprocess.run,
+    resolve_worktree_revision: WorktreeRevisionResolver = _resolve_worktree_revision,
+    python_executable: str = sys.executable,
+) -> ForwardTaskEvidence:
+    """Provision a fresh target and derive facts with baseline daemon code only."""
+    if resolve_worktree_revision(worktree) != task.base_revision:
+        raise ValueError("baseline harvester checked-out revision does not match the forward task")
+    if {"database_url", "repo_path", "backfill_limit"}.intersection(daemon_kwargs):
+        raise ValueError("baseline harvester daemon_kwargs must not override source identity")
+
+    target = target_factory(config.database_url, task.task_id)
+    assert_fresh(target.url)
+    migrate(target.url)
+    request = {
+        "database_url": target.url,
+        "repo_path": str(worktree),
+        "backfill_limit": config.backfill_limit,
+        **dict(daemon_kwargs),
+    }
+    try:
+        result = run_process(
+            [python_executable, "-c", _BASELINE_HARVESTER_PROGRAM],
+            cwd=worktree,
+            input=json.dumps(request, sort_keys=True),
+            text=True,
+            capture_output=True,
+            check=True,
+            env=baseline_child_environment(worktree, environment, database_url=target.url),
+        )
+    except subprocess.CalledProcessError as error:
+        stderr = error.stderr.strip() if isinstance(error.stderr, str) else ""
+        detail = stderr or "no stderr captured"
+        raise RuntimeError(
+            f"baseline harvester subprocess failed (exit {error.returncode}): {detail}"
+        ) from error
+    harvested_count = _harvested_count_from_output(result.stdout)
+    return ForwardTaskEvidence(
+        task_id=task.task_id,
+        base_revision=task.base_revision,
+        target=target,
+        worktree=worktree,
+        harvested_count=harvested_count,
+    )
+
+
+def _harvested_count_from_output(stdout: str) -> int:
+    try:
+        payload = json.loads(stdout)
+    except json.JSONDecodeError as error:
+        raise ValueError("baseline harvester output is not valid JSON") from error
+    count = payload.get("harvested_count") if isinstance(payload, dict) else None
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        raise ValueError("baseline harvester output must contain a non-negative harvested_count")
+    return count

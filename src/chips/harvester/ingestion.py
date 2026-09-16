@@ -9,10 +9,10 @@ from chips.harvester.storage import HarvesterStore, PostgresHarvesterStore
 
 class GitIngestion:
     def __init__(self, conn: psycopg.Connection | HarvesterStore) -> None:
-        if hasattr(conn, "execute"):
-            self._store: HarvesterStore = PostgresHarvesterStore(conn)  # type: ignore[arg-type]
-        else:
+        if isinstance(conn, HarvesterStore):
             self._store = conn
+        else:
+            self._store = PostgresHarvesterStore(conn)
 
     def ingest_commits(self, commits: list[CommitRecord]) -> None:
         if not commits:
@@ -24,11 +24,19 @@ class GitIngestion:
 
     def rebuild_derived_from_truth(self) -> None:
         commits = self._store.truth_commits()
-        self._store.clear_derived_tables()
-        for commit in commits:
-            self._upsert_defect_corpus([commit])
-            self._upsert_cochange_pairs([commit])
-            self._upsert_file_signals([commit])
+        try:
+            self._store.clear_derived_tables()
+            if commits:
+                # Match normal ingestion exactly: pair aggregates are complete
+                # before per-commit signal snapshots calculate entropy.
+                self._upsert_defect_corpus(commits)
+                self._upsert_cochange_pairs(commits)
+                self._upsert_file_signals(commits)
+        except Exception:
+            self._store.rollback()
+            raise
+        else:
+            self._store.commit()
 
     def _upsert_commits(self, commits: list[CommitRecord]) -> None:
         self._store.append_git_commits(commits)

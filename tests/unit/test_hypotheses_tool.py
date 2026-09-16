@@ -1,8 +1,17 @@
 from __future__ import annotations
 
-from uuid import uuid4
+from datetime import datetime, timezone
+from unittest.mock import MagicMock
 
-from chips.mcp.tools.hypotheses import submit_hypotheses
+import pytest
+from uuid import UUID, uuid4
+
+from chips.compiler.models import QueuedConstraintCandidate
+from chips.mcp.tools.hypotheses import (
+    get_constraint_candidates,
+    review_constraint_candidate,
+    submit_hypotheses,
+)
 
 
 def _bundle_wire() -> dict:
@@ -136,3 +145,499 @@ def test_submit_hypotheses_uses_empty_target_when_rejected_hypothesis_touches_ma
     )
 
     assert result["constraint_candidates"][0]["proposed_target"] == {}
+
+
+def test_submit_hypotheses_persists_ranked_hypotheses_when_conn_present(monkeypatch):
+    persisted = []
+
+    class FakeBriefHypothesisRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def replace_for_brief(
+            self,
+            *,
+            brief_id,
+            tenant_id,
+            ranked_hypotheses,
+        ):
+            persisted.append(
+                {
+                    "brief_id": brief_id,
+                    "tenant_id": tenant_id,
+                    "ranked_hypotheses": ranked_hypotheses,
+                }
+            )
+
+    monkeypatch.setattr(
+        "chips.mcp.tools.hypotheses.BriefHypothesisRepository",
+        FakeBriefHypothesisRepo,
+    )
+
+    bundle = _bundle_wire()
+    result = submit_hypotheses(
+        evidence_bundle=bundle,
+        hypotheses=[_hypothesis("strong"), _hypothesis("weak", cited_evidence=["ghost:1"])],
+        tenant_id="tenant-x",
+        conn=object(),
+    )
+
+    assert [h["hypothesis_id"] for h in persisted[0]["ranked_hypotheses"]] == ["strong", "weak"]
+    assert persisted[0]["brief_id"] == UUID(bundle["bundle_id"])
+    assert persisted[0]["tenant_id"] == "tenant-x"
+    assert result["ranked_hypotheses"][0]["hypothesis_id"] == "strong"
+
+
+def test_get_constraint_candidates_surfaces_source_verifier_outcome(monkeypatch):
+    candidate = QueuedConstraintCandidate(
+        id=uuid4(),
+        tenant_id="tenant-x",
+        scope="checkout",
+        claim="avoid bypassing lock",
+        mechanism="race on checkout path",
+        cited_evidence=["mem:1"],
+        source_brief_id=uuid4(),
+        source_hypothesis_id="h1",
+        proposed_kind="known_issue",
+        proposed_target={"path": "src/pay.py"},
+        status="pending",
+        created_at=datetime.now(timezone.utc),
+        source_verifier_outcome={
+            "status": "bad",
+            "reason": "reverted_or_hotfixed_within_window",
+        },
+    )
+
+    class FakeRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def list(self, **kwargs):
+            return [candidate]
+
+    monkeypatch.setattr("chips.mcp.tools.hypotheses.ConstraintCandidateRepository", FakeRepo)
+
+    result = get_constraint_candidates(object(), tenant_id="tenant-x")
+
+    assert result["status"] == "ok"
+    assert result["candidates"][0]["source_verifier_outcome"] == {
+        "status": "bad",
+        "reason": "reverted_or_hotfixed_within_window",
+    }
+    assert result["candidates"][0]["promotion_readiness"] == "ready"
+    assert result["workflow_budget_summary"]["target_pending_age_seconds"] == 86400
+    assert result["workflow_budget_summary"]["target_review_latency_seconds"] == 86400
+    assert result["workflow_budget_summary"]["within_budget"] is True
+
+
+def test_get_constraint_candidates_passes_verifier_status_filter(monkeypatch):
+    calls = []
+
+    class FakeRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def list(self, **kwargs):
+            calls.append(kwargs)
+            return []
+
+    monkeypatch.setattr("chips.mcp.tools.hypotheses.ConstraintCandidateRepository", FakeRepo)
+
+    get_constraint_candidates(
+        object(),
+        tenant_id="tenant-x",
+        verifier_status="bad",
+    )
+
+    assert calls == [
+        {"scope": None, "status": "pending", "tenant_id": "tenant-x", "verifier_status": "bad"}
+    ]
+
+
+def test_review_constraint_candidate_auto_promotes_when_constraint_id_not_supplied(monkeypatch):
+    conn = MagicMock()
+    candidate = QueuedConstraintCandidate(
+        id=uuid4(),
+        tenant_id="tenant-x",
+        scope="checkout",
+        claim="avoid bypassing lock",
+        mechanism="race on checkout path",
+        cited_evidence=["mem:1"],
+        source_brief_id=uuid4(),
+        source_hypothesis_id="h1",
+        proposed_kind="known_issue",
+        proposed_target={"path": "src/pay.py"},
+        status="pending",
+        created_at=datetime.now(timezone.utc),
+    )
+    promoted_constraint_id = uuid4()
+    review_calls = []
+    add_calls = []
+
+    class FakeRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def get(self, cid, *, tenant_id=None):
+            assert cid == candidate.id
+            assert tenant_id == "tenant-x"
+            return candidate
+
+        def review(self, cid, **kwargs):
+            review_calls.append((cid, kwargs))
+            return True
+
+    class FakeConstraintRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def add_with_status(self, **kwargs):
+            add_calls.append(kwargs)
+            return promoted_constraint_id, True
+
+    monkeypatch.setattr("chips.mcp.tools.hypotheses.ConstraintCandidateRepository", FakeRepo)
+    monkeypatch.setattr("chips.mcp.tools.hypotheses.ConstraintRepository", FakeConstraintRepo)
+
+    result = review_constraint_candidate(
+        conn,
+        candidate_id=str(candidate.id),
+        resolution="promoted",
+        tenant_id="tenant-x",
+    )
+
+    assert result == {
+        "status": "ok",
+        "candidate_id": str(candidate.id),
+        "reviewed": True,
+        "resolution": "promoted",
+        "promoted_constraint_id": str(promoted_constraint_id),
+        "created_constraint": True,
+        "promotion_readiness": "hold",
+    }
+    assert add_calls == [
+        {
+            "scope_pattern": "checkout",
+            "kind": "known_issue",
+            "text": "avoid bypassing lock",
+            "reason": "race on checkout path",
+            "source_kind": "constraint_candidate",
+            "source_ref": f"candidate:{candidate.id}",
+            "target": {"path": "src/pay.py"},
+            "tenant_id": "tenant-x",
+            "commit": False,
+        }
+    ]
+    assert review_calls == [
+        (
+            candidate.id,
+            {
+                "resolution": "promoted",
+                "promoted_constraint_id": promoted_constraint_id,
+                "tenant_id": "tenant-x",
+                "commit": False,
+            },
+        )
+    ]
+    conn.commit.assert_called_once()
+    conn.rollback.assert_not_called()
+
+
+def test_review_constraint_candidate_rejects_an_unverified_external_constraint_id(
+    monkeypatch,
+):
+    conn = MagicMock()
+    candidate = QueuedConstraintCandidate(
+        id=uuid4(),
+        tenant_id="tenant-x",
+        scope="checkout",
+        claim="avoid bypassing lock",
+        mechanism="race on checkout path",
+        cited_evidence=["mem:1"],
+        source_brief_id=uuid4(),
+        source_hypothesis_id="h1",
+        proposed_kind="known_issue",
+        proposed_target={"path": "src/pay.py"},
+        status="pending",
+        created_at=datetime.now(timezone.utc),
+    )
+
+    class FakeCandidateRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def get(self, cid, *, tenant_id=None):
+            return candidate
+
+        def review(self, *args, **kwargs):
+            raise AssertionError("an unverified constraint must not promote a candidate")
+
+    class FakeConstraintRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def get_active(self, constraint_id, *, tenant_id=None, for_update=False):
+            assert tenant_id == "tenant-x"
+            assert for_update is True
+            return None
+
+    monkeypatch.setattr(
+        "chips.mcp.tools.hypotheses.ConstraintCandidateRepository", FakeCandidateRepo
+    )
+    monkeypatch.setattr(
+        "chips.mcp.tools.hypotheses.ConstraintRepository", FakeConstraintRepo
+    )
+
+    with pytest.raises(ValueError, match="active constraint"):
+        review_constraint_candidate(
+            conn,
+            candidate_id=str(candidate.id),
+            resolution="promoted",
+            promoted_constraint_id=str(uuid4()),
+            tenant_id="tenant-x",
+        )
+
+    conn.commit.assert_not_called()
+    conn.rollback.assert_called_once()
+
+
+def test_review_constraint_candidate_accepts_an_active_tenant_scoped_constraint_id(
+    monkeypatch,
+):
+    conn = MagicMock()
+    candidate = QueuedConstraintCandidate(
+        id=uuid4(),
+        tenant_id="tenant-x",
+        scope="checkout",
+        claim="avoid bypassing lock",
+        mechanism="race on checkout path",
+        cited_evidence=["mem:1"],
+        source_brief_id=uuid4(),
+        source_hypothesis_id="h1",
+        proposed_kind="known_issue",
+        proposed_target={"path": "src/pay.py"},
+        status="pending",
+        created_at=datetime.now(timezone.utc),
+    )
+    constraint_id = uuid4()
+    review_calls = []
+
+    class FakeCandidateRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def get(self, cid, *, tenant_id=None):
+            return candidate
+
+        def review(self, cid, **kwargs):
+            review_calls.append((cid, kwargs))
+            return True
+
+    class FakeConstraintRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def get_active(self, linked_id, *, tenant_id=None, for_update=False):
+            assert linked_id == constraint_id
+            assert tenant_id == "tenant-x"
+            assert for_update is True
+            return object()
+
+    monkeypatch.setattr(
+        "chips.mcp.tools.hypotheses.ConstraintCandidateRepository", FakeCandidateRepo
+    )
+    monkeypatch.setattr(
+        "chips.mcp.tools.hypotheses.ConstraintRepository", FakeConstraintRepo
+    )
+
+    result = review_constraint_candidate(
+        conn,
+        candidate_id=str(candidate.id),
+        resolution="promoted",
+        promoted_constraint_id=str(constraint_id),
+        tenant_id="tenant-x",
+    )
+
+    assert result["status"] == "ok"
+    assert result["reviewed"] is True
+    assert result["promoted_constraint_id"] == str(constraint_id)
+    assert review_calls == [
+        (
+            candidate.id,
+                {
+                    "resolution": "promoted",
+                    "promoted_constraint_id": constraint_id,
+                    "tenant_id": "tenant-x",
+                    "commit": False,
+                },
+        )
+    ]
+    conn.commit.assert_called_once()
+
+
+def test_review_constraint_candidate_blocks_promotion_when_verifier_says_do_not_promote(
+    monkeypatch,
+):
+    conn = MagicMock()
+    candidate = QueuedConstraintCandidate(
+        id=uuid4(),
+        tenant_id="tenant-x",
+        scope="checkout",
+        claim="avoid bypassing lock",
+        mechanism="race on checkout path",
+        cited_evidence=["mem:1"],
+        source_brief_id=uuid4(),
+        source_hypothesis_id="h1",
+        proposed_kind="known_issue",
+        proposed_target={"path": "src/pay.py"},
+        status="pending",
+        created_at=datetime.now(timezone.utc),
+        source_verifier_outcome={"status": "good", "reason": "stable_through_window"},
+    )
+
+    class FakeRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def get(self, cid, *, tenant_id=None):
+            assert cid == candidate.id
+            assert tenant_id == "tenant-x"
+            return candidate
+
+        def review(self, cid, **kwargs):
+            raise AssertionError("should not review a do_not_promote candidate")
+
+    class FakeConstraintRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def add_with_status(self, **kwargs):
+            raise AssertionError("should not create a constraint")
+
+    monkeypatch.setattr("chips.mcp.tools.hypotheses.ConstraintCandidateRepository", FakeRepo)
+    monkeypatch.setattr("chips.mcp.tools.hypotheses.ConstraintRepository", FakeConstraintRepo)
+
+    result = review_constraint_candidate(
+        conn,
+        candidate_id=str(candidate.id),
+        resolution="promoted",
+        tenant_id="tenant-x",
+    )
+
+    assert result == {
+        "status": "blocked",
+        "candidate_id": str(candidate.id),
+        "reviewed": False,
+        "resolution": "promoted",
+        "promoted_constraint_id": None,
+        "created_constraint": False,
+        "promotion_readiness": "do_not_promote",
+        "reason": "promotion_not_ready",
+    }
+    conn.commit.assert_not_called()
+    conn.rollback.assert_not_called()
+
+
+def test_review_constraint_candidate_reports_existing_constraint_when_dedup_reuses_row(monkeypatch):
+    conn = MagicMock()
+    candidate = QueuedConstraintCandidate(
+        id=uuid4(),
+        tenant_id="tenant-x",
+        scope="checkout",
+        claim="avoid bypassing lock",
+        mechanism="race on checkout path",
+        cited_evidence=["mem:1"],
+        source_brief_id=uuid4(),
+        source_hypothesis_id="h1",
+        proposed_kind="known_issue",
+        proposed_target={"path": "src/pay.py"},
+        status="pending",
+        created_at=datetime.now(timezone.utc),
+    )
+    reused_constraint_id = uuid4()
+
+    class FakeRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def get(self, cid, *, tenant_id=None):
+            return candidate
+
+        def review(self, cid, **kwargs):
+            return True
+
+    class FakeConstraintRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def add_with_status(self, **kwargs):
+            return reused_constraint_id, False
+
+    monkeypatch.setattr("chips.mcp.tools.hypotheses.ConstraintCandidateRepository", FakeRepo)
+    monkeypatch.setattr("chips.mcp.tools.hypotheses.ConstraintRepository", FakeConstraintRepo)
+
+    result = review_constraint_candidate(
+        conn,
+        candidate_id=str(candidate.id),
+        resolution="promoted",
+        tenant_id="tenant-x",
+    )
+
+    assert result["promoted_constraint_id"] == str(reused_constraint_id)
+    assert result["created_constraint"] is False
+    assert result["promotion_readiness"] == "hold"
+    conn.commit.assert_called_once()
+    conn.rollback.assert_not_called()
+
+
+def test_review_constraint_candidate_does_not_promote_non_pending_candidate(monkeypatch):
+    conn = MagicMock()
+    candidate = QueuedConstraintCandidate(
+        id=uuid4(),
+        tenant_id="tenant-x",
+        scope="checkout",
+        claim="avoid bypassing lock",
+        mechanism="race on checkout path",
+        cited_evidence=["mem:1"],
+        source_brief_id=uuid4(),
+        source_hypothesis_id="h1",
+        proposed_kind="known_issue",
+        proposed_target={"path": "src/pay.py"},
+        status="dismissed",
+        created_at=datetime.now(timezone.utc),
+    )
+
+    class FakeRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def get(self, cid, *, tenant_id=None):
+            return candidate
+
+    class FakeConstraintRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def add_with_status(self, **kwargs):
+            raise AssertionError("should not create a constraint")
+
+    monkeypatch.setattr("chips.mcp.tools.hypotheses.ConstraintCandidateRepository", FakeRepo)
+    monkeypatch.setattr("chips.mcp.tools.hypotheses.ConstraintRepository", FakeConstraintRepo)
+
+    result = review_constraint_candidate(
+        conn,
+        candidate_id=str(candidate.id),
+        resolution="promoted",
+        tenant_id="tenant-x",
+    )
+
+    assert result == {
+        "status": "not_found",
+        "candidate_id": str(candidate.id),
+        "reviewed": False,
+        "resolution": "promoted",
+        "promoted_constraint_id": None,
+        "created_constraint": False,
+        "promotion_readiness": "hold",
+    }
+    conn.commit.assert_not_called()
+    conn.rollback.assert_not_called()

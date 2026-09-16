@@ -5,12 +5,15 @@ import logging
 import os
 import time
 import uuid
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 
 import psycopg
 
 from chips.compiler.classifier import classify_task
+from chips.compiler.brief_snapshot import context_brief_to_snapshot
 from chips.compiler.compressor import OllamaCompressor
 from chips.compiler.learning import BriefLearningService
 from chips.compiler.models import ContextBrief, RetrievedItems, SoftContextItem, SourceStatus
@@ -19,6 +22,12 @@ from chips.compiler.constraint_repository import ConstraintRepository
 from chips.compiler.decision_log_producer import record_brief_decision
 from chips.compiler.evidence import finding_evidence_id
 from chips.compiler.evidence_bundle import assemble_evidence_bundle
+from chips.compiler.evidence_bundle_persistence import evidence_bundle_to_payload
+from chips.compiler.file_selection import (
+    FileSelection,
+    FileSelectionOrigin,
+    explicit_file_selection,
+)
 from chips.compiler.constraints import (
     assemble_forbidden_edits,
     assemble_hard_constraints,
@@ -27,9 +36,17 @@ from chips.compiler.constraints import (
 from chips.compiler.governor import GovernorDecision, evaluate as governor_evaluate
 from chips.compiler.ranker import rank_signals
 from chips.compiler.reranker import rerank
-from chips.compiler.retrieval import retrieve_diffs, retrieve_file_signals, retrieve_memories
+from chips.compiler.retrieval import (
+    candidate_file_selection_from_memories,
+    candidate_file_paths_from_memories,
+    retrieve_diffs,
+    retrieve_file_signals,
+    retrieve_memories,
+    retrieve_related_tests,
+)
 from chips.compiler.structural import retrieve_structural
-from chips.harvester.embedding import OllamaEmbedder
+from chips.harvester.embedding import TextEmbedder, embedding_space_identity
+from chips.harvester.repository_scope import RepositoryScope
 from chips.mcp.tools.runtime import probe_runtime
 from chips.mcp.tools.workflow import probe_workflow
 from chips.observability.metrics import (
@@ -245,6 +262,21 @@ class _Retrieval:
     diffs: list[dict]
     structural_items: list[dict]
     governor: GovernorDecision
+    file_selection: FileSelection = field(
+        default_factory=lambda: FileSelection(
+            origin=FileSelectionOrigin.UNAVAILABLE,
+            repository_id=None,
+            candidate_limit=None,
+            items=(),
+        )
+    )
+    related_tests: list[str] = field(default_factory=list)
+    related_tests_status: SourceStatus = field(
+        default_factory=lambda: SourceStatus(
+            status="not_provided",
+            detail="no selected files for test association",
+        )
+    )
 
 
 @dataclass
@@ -260,18 +292,57 @@ class _Assembly:
     soft_items: list[SoftContextItem]
 
 
+def _retrieved_items_from_retrieval(
+    *,
+    memories: list[dict],
+    diffs: list[dict],
+    file_signals: list[dict],
+    structural_items: Sequence[dict] = (),
+    related_tests: Sequence[object] = (),
+) -> RetrievedItems:
+    """Project only actually retrieved source records into the public brief."""
+    file_paths = list(
+        dict.fromkeys(
+            file_path
+            for signal in file_signals
+            if isinstance(file_path := signal.get("file_path"), str) and file_path
+        )
+    )
+    structural_ids = list(
+        dict.fromkeys(
+            item_id
+            for item in structural_items
+            if isinstance(item_id := item.get("item_id"), str) and item_id
+        )
+    )
+    test_paths = list(
+        dict.fromkeys(
+            path for path in related_tests if isinstance(path, str) and path
+        )
+    )
+    return RetrievedItems(
+        memories=memories,
+        files=file_paths,
+        symbols=structural_ids,
+        tests=test_paths,
+        diffs=diffs,
+    )
+
+
 class BriefBuilder:
     def __init__(
         self,
         conn: psycopg.Connection,
-        embedder: OllamaEmbedder,
+        embedder: TextEmbedder,
         compressor: OllamaCompressor,
         policy_loader: PolicyLoader | None = None,
+        repository_scope: RepositoryScope | None = None,
     ) -> None:
         self._conn = conn
         self._embedder = embedder
         self._compressor = compressor
         self._policy_loader = policy_loader
+        self._repository_scope = repository_scope
         self._runtime_probe_cache: tuple[float, SourceStatus] | None = None
         self._workflow_probe_cache: tuple[float, SourceStatus] | None = None
 
@@ -281,6 +352,8 @@ class BriefBuilder:
         scope: str | None = None,
         files: list[str] | None = None,
         tenant_id: str | None = None,
+        repo_root: Path | None = None,
+        allow_live_probes: bool = True,
     ) -> ContextBrief:
         from chips.tenant import require_tenant
         require_tenant(tenant_id)
@@ -296,13 +369,18 @@ class BriefBuilder:
 
             embedding = self._embed(task)
 
-            retrieval = self._retrieve(embedding, scope, files, tenant_id)
+            retrieval = self._retrieve(embedding, scope, files, tenant_id, repo_root=repo_root)
             memories = retrieval.memories
             file_signals_status = retrieval.file_signals_status
             diffs = retrieval.diffs
             governor = retrieval.governor
 
-            assembly = self._rank_and_assemble(scope, tenant_id, retrieval)
+            assembly = self._rank_and_assemble(
+                scope,
+                tenant_id,
+                retrieval,
+                allow_live_probes=allow_live_probes,
+            )
             runtime_status = assembly.runtime_status
             workflow_status = assembly.workflow_status
             ranked = assembly.ranked
@@ -339,13 +417,20 @@ class BriefBuilder:
                 generated_at=generated_at,
                 latency_ms=latency_ms,
                 task_kind=str(task_kind),
-                retrieved=RetrievedItems(memories=memories, diffs=diffs),
+                retrieved=_retrieved_items_from_retrieval(
+                    memories=memories,
+                    diffs=diffs,
+                    file_signals=retrieval.file_signals,
+                    structural_items=retrieval.structural_items,
+                    related_tests=retrieval.related_tests,
+                ),
                 ranked_signals=ranked,
                 hard_constraints=hard_constraints,
                 compressed_context=compressed,
                 tenant_id=tenant_id,
                 data_sources={
                     "file_signals": file_signals_status,
+                    "related_tests": retrieval.related_tests_status,
                     "runtime": runtime_status,
                     "workflow": workflow_status,
                 },
@@ -359,6 +444,7 @@ class BriefBuilder:
                     "skipped_sources": governor.skipped_sources,
                     "reason": governor.reason,
                 },
+                file_selection=retrieval.file_selection,
                 evidence_bundle=evidence_bundle,
             )
 
@@ -372,6 +458,8 @@ class BriefBuilder:
         scope: str | None = None,
         files: list[str] | None = None,
         tenant_id: str | None = None,
+        repo_root: Path | None = None,
+        allow_live_probes: bool = True,
     ) -> ContextBrief:
         """Build a brief and append its Foundation decision row (one per brief).
 
@@ -380,7 +468,14 @@ class BriefBuilder:
         a pure, DB-side-effect-free unit. ``build`` = brief only; ``build_and_log``
         = brief + decision record (log-count == brief-count).
         """
-        brief = self.build(task, scope=scope, files=files, tenant_id=tenant_id)
+        brief = self.build(
+            task,
+            scope=scope,
+            files=files,
+            tenant_id=tenant_id,
+            repo_root=repo_root,
+            allow_live_probes=allow_live_probes,
+        )
         record_brief_decision(self._conn, brief, files=files)
         return brief
 
@@ -399,13 +494,22 @@ class BriefBuilder:
         scope: str | None,
         files: list[str] | None,
         tenant_id: str | None,
+        repo_root: Path | None = None,
     ) -> _Retrieval:
         learning = BriefLearningService(self._conn)
         adjustments = learning.load_adjustments(tenant_id=tenant_id)
 
         with start_span("chips.retrieve", kind=SpanKind.RETRIEVER) as retrieve_span:
             memories = retrieve_memories(
-                self._conn, embedding, scope=scope, tenant_id=tenant_id
+                self._conn,
+                embedding,
+                scope=scope,
+                tenant_id=tenant_id,
+                embedding_space=(
+                    embedding_space_identity(self._embedder)
+                    if hasattr(self, "_embedder")
+                    else None
+                ),
             )
             _apply_learning_adjustments(memories, adjustments)
 
@@ -413,10 +517,38 @@ class BriefBuilder:
             governor = governor_evaluate(memories)
             observe_governor_decision(triggered=governor.triggered)
 
-            effective_files = files if files else []
+            # A high-level task has no caller-selected paths. Seed candidates from
+            # semantically retrieved historical commits, then verify them with raw Git signals.
+            repository_scope = getattr(self, "_repository_scope", None)
+            if files:
+                file_selection = explicit_file_selection(
+                    files,
+                    repository_id=(repository_scope.repository_id if repository_scope else None),
+                )
+                effective_files = [item.path for item in file_selection.items]
+            elif repository_scope is not None:
+                file_selection = candidate_file_selection_from_memories(
+                    self._conn,
+                    memories,
+                    repository_scope=repository_scope,
+                )
+                effective_files = [item.path for item in file_selection.items]
+            else:
+                effective_files = candidate_file_paths_from_memories(self._conn, memories)
+                file_selection = FileSelection(
+                    origin=FileSelectionOrigin.UNAVAILABLE,
+                    repository_id=None,
+                    candidate_limit=None,
+                    items=(),
+                )
             if governor.triggered:
                 file_signals = []
                 file_signals_status = SourceStatus(
+                    status="not_configured",
+                    detail=f"governor short-circuit: {governor.reason}",
+                )
+                related_tests = []
+                related_tests_status = SourceStatus(
                     status="not_configured",
                     detail=f"governor short-circuit: {governor.reason}",
                 )
@@ -426,21 +558,45 @@ class BriefBuilder:
                     self._conn, effective_files, tenant_id=tenant_id
                 )
                 if not effective_files:
-                    file_signals_status = SourceStatus(
-                        status="not_configured", detail="no files provided to build()"
-                    )
+                    if file_selection.rejected_candidate_count:
+                        file_signals_status = SourceStatus(
+                            status="unavailable",
+                            detail=(
+                                f"{file_selection.rejected_candidate_count} inferred "
+                                "candidate paths rejected as unsafe"
+                            ),
+                        )
+                    else:
+                        file_signals_status = SourceStatus(
+                            status="not_provided",
+                            detail="no caller-supplied files or inferred candidates",
+                        )
                 elif file_signals:
                     file_signals_status = SourceStatus(status="available")
                 else:
                     file_signals_status = SourceStatus(status="unavailable")
 
+                if effective_files:
+                    related_tests = retrieve_related_tests(
+                        self._conn, effective_files, tenant_id=tenant_id
+                    )
+                    related_tests_status = SourceStatus(
+                        status="available" if related_tests else "unavailable"
+                    )
+                else:
+                    related_tests = []
+                    related_tests_status = SourceStatus(
+                        status="not_provided",
+                        detail="no selected files for test association",
+                    )
+
                 diffs = retrieve_diffs(self._conn, scope=scope, tenant_id=tenant_id)
 
             # Structural retrieval: AST call-graph walk over provided files.
             structural_items: list[dict] = []
-            if effective_files and not governor.triggered:
+            if effective_files:
                 try:
-                    structural_items = retrieve_structural(effective_files)
+                    structural_items = retrieve_structural(effective_files, base_path=repo_root)
                     observe_structural_retrieval(status="success")
                 except Exception as exc:
                     logger.warning("structural retrieval failed: %s", exc)
@@ -465,6 +621,9 @@ class BriefBuilder:
             diffs=diffs,
             structural_items=structural_items,
             governor=governor,
+            file_selection=file_selection,
+            related_tests=related_tests,
+            related_tests_status=related_tests_status,
         )
 
     def _probe_cached(self, cache_attr: str, probe_fn) -> SourceStatus:
@@ -484,20 +643,30 @@ class BriefBuilder:
         return status
 
     def _rank_and_assemble(
-        self, scope: str | None, tenant_id: str | None, retrieval: _Retrieval
+        self,
+        scope: str | None,
+        tenant_id: str | None,
+        retrieval: _Retrieval,
+        *,
+        allow_live_probes: bool = True,
     ) -> _Assembly:
         memories = retrieval.memories
         file_signals = retrieval.file_signals
         diffs = retrieval.diffs
         structural_items = retrieval.structural_items
 
-        runtime_status = self._probe_cached("_runtime_probe_cache", probe_runtime)
-        if runtime_status.status == "error":
-            logger.warning("runtime source probe failed: %s", runtime_status.detail)
+        if allow_live_probes:
+            runtime_status = self._probe_cached("_runtime_probe_cache", probe_runtime)
+            if runtime_status.status == "error":
+                logger.warning("runtime source probe failed: %s", runtime_status.detail)
 
-        workflow_status = self._probe_cached("_workflow_probe_cache", probe_workflow)
-        if workflow_status.status == "error":
-            logger.warning("workflow source probe failed: %s", workflow_status.detail)
+            workflow_status = self._probe_cached("_workflow_probe_cache", probe_workflow)
+            if workflow_status.status == "error":
+                logger.warning("workflow source probe failed: %s", workflow_status.detail)
+        else:
+            replay_detail = "disabled for historical replay"
+            runtime_status = SourceStatus(status="not_configured", detail=replay_detail)
+            workflow_status = SourceStatus(status="not_configured", detail=replay_detail)
 
         ranked = rank_signals(memories, file_signals, diffs=diffs)
 
@@ -621,6 +790,12 @@ class BriefBuilder:
             return self._compressor.compress_with_trace(hard_constraints, soft_items, task)
 
     def _persist(self, brief: ContextBrief) -> None:
+        # Serialize the complete audit artifact before mutating the database.
+        brief_snapshot_json = json.dumps(
+            context_brief_to_snapshot(brief),
+            sort_keys=True,
+            separators=(",", ":"),
+        )
         data_sources_json = json.dumps({
             k: {
                 "status": v.status,
@@ -638,13 +813,19 @@ class BriefBuilder:
             }
             for s in brief.ranked_signals
         ])
+        evidence_bundle_json = (
+            json.dumps(evidence_bundle_to_payload(brief.evidence_bundle))
+            if brief.evidence_bundle is not None
+            else None
+        )
         self._conn.execute(
             """
             INSERT INTO cortex_briefs (
                 brief_id, task, scope, generated_at, latency_ms,
                 retrieved_memories, retrieved_diffs, compressed_context, hard_constraints,
-                tenant_id, data_sources, ranked_signals, compression_trace
-            ) VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s::jsonb, %s, %s::jsonb, %s::jsonb, %s::jsonb)
+                tenant_id, data_sources, ranked_signals, compression_trace, evidence_bundle,
+                brief_snapshot
+            ) VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s::jsonb, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb)
             """,
             (
                 str(brief.brief_id),
@@ -660,6 +841,8 @@ class BriefBuilder:
                 data_sources_json,
                 ranked_signals_json,
                 json.dumps(brief.compression_trace),
+                evidence_bundle_json,
+                brief_snapshot_json,
             ),
         )
         self._conn.commit()

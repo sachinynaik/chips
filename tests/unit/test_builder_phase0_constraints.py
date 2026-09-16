@@ -48,6 +48,19 @@ def test_learned_forbidden_injected_into_hard_constraints():
     assert "MUST NOT: no pay edits" in brief.hard_constraints
 
 
+def test_learned_constraint_hard_projection_retains_persistable_constraint_id():
+    constraint = _con("known_issue", "avoid lock bypass", path="src/checkout/lock.py")
+
+    brief, _ = _build([constraint])
+
+    assert "KNOWN ISSUE" in brief.hard_constraints[0]
+    assert brief.evidence_bundle is not None
+    persisted_constraint = brief.evidence_bundle.constraint_by_id(f"con:{constraint.id}")
+    assert persisted_constraint is not None
+    assert persisted_constraint.text == "avoid lock bypass"
+    assert persisted_constraint.target == {"path": "src/checkout/lock.py"}
+
+
 def test_learned_forbidden_in_forbidden_edits_raw():
     brief, _ = _build([_con("forbidden", "no pay edits")])
     assert "no pay edits" in brief.forbidden_edits

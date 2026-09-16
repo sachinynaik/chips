@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-import uuid
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -40,6 +39,17 @@ def test_build_sets_task_kind(conn):
     assert brief.task_kind == "bugfix"
 
 
+def test_build_passes_replay_root_to_structural_retrieval(conn, tmp_path):
+    with patch("chips.compiler.builder.retrieve_structural", return_value=[]) as structural:
+        BriefBuilder(conn, _make_embedder(), _make_compressor()).build(
+            "fix the login crash",
+            files=["src/auth.py"],
+            repo_root=tmp_path,
+        )
+
+    structural.assert_called_once_with(["src/auth.py"], base_path=tmp_path)
+
+
 def test_build_records_latency(conn):
     builder = BriefBuilder(conn, _make_embedder(), _make_compressor())
     brief = builder.build("refactor the auth module")
@@ -72,9 +82,6 @@ def test_build_with_scope(conn):
 
 
 # ── Diffs evidence fusion ─────────────────────────────────────────────────────
-
-from unittest.mock import patch
-
 
 def _fake_diff(sha="abc123"):
     return {
@@ -166,6 +173,33 @@ def test_build_threads_tenant_id_to_retrieve_file_signals(conn):
     assert kwargs.get("tenant_id") == _TENANT
 
 
+def test_build_includes_related_tests_from_selected_files(conn):
+    with patch(
+        "chips.compiler.builder.retrieve_related_tests",
+        return_value=["tests/test_auth.py"],
+    ) as related_tests:
+        brief = BriefBuilder(conn, _make_embedder(), _make_compressor()).build(
+            "fix auth", files=["src/auth.py"], tenant_id=_TENANT
+        )
+
+    assert brief.retrieved.tests == ["tests/test_auth.py"]
+    related_tests.assert_called_once_with(
+        conn, ["src/auth.py"], tenant_id=_TENANT
+    )
+
+
+def test_build_marks_related_tests_not_provided_without_selected_files(conn):
+    with patch("chips.compiler.builder.retrieve_related_tests") as related_tests:
+        brief = BriefBuilder(conn, _make_embedder(), _make_compressor()).build("fix auth")
+
+    assert brief.retrieved.tests == []
+    assert brief.data_sources["related_tests"] == SourceStatus(
+        status="not_provided",
+        detail="no selected files for test association",
+    )
+    related_tests.assert_not_called()
+
+
 def test_build_persists_tenant_id_to_db(conn):
     builder = BriefBuilder(conn, _make_embedder(), _make_compressor())
     brief = builder.build("fix crash", tenant_id=_TENANT)
@@ -184,7 +218,6 @@ def test_build_tenant_id_none_by_default(conn):
 
 
 def test_build_raises_when_require_tenant_set_and_none_passed(conn, monkeypatch):
-    import pytest
     monkeypatch.setenv("CHIPS_REQUIRE_TENANT_ID", "1")
     with pytest.raises(ValueError, match="CHIPS_REQUIRE_TENANT_ID"):
         BriefBuilder(conn, _make_embedder(), _make_compressor()).build("fix crash")

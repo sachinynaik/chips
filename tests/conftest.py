@@ -11,21 +11,49 @@ from pathlib import Path
 import pytest
 try:
     import psycopg
-    _PSYCOPG_AVAILABLE = True
 except ImportError:
-    _PSYCOPG_AVAILABLE = False
+    psycopg = None
 from chips.testing.db_harness import (
+    build_test_alembic_config,
+    can_start_container_backend,
+    can_connect_url,
+    container_fallback_enabled,
     resolve_runtime_database_urls,
     resolve_test_database_plan,
-    cleanup_temporary_databases,
     create_temporary_database,
     drop_temporary_database,
+    start_test_postgres_container,
 )
 
 POSTGRES_IMAGE = "pgvector/pgvector:pg16"
 _TEST_DB_URL = os.getenv("CHIPS_TEST_DB_URL")
 _TEST_DB_ROOT_URL = os.getenv("CHIPS_TEST_DB_ROOT_URL")
 _LOCAL_TMP_ROOT = Path(__file__).parent.parent / ".pytest_tmp"
+
+
+def _clear_cortex_test_data(connection) -> None:
+    """Clear committed application data between tests on an explicit shared DB.
+
+    Repository methods commit as part of their production contract, so a final
+    connection rollback alone cannot isolate database tests. The migration state
+    stays intact; only CHIPS application tables are truncated.
+    """
+    rows = connection.execute(
+        """
+        SELECT quote_ident(table_schema) || '.' || quote_ident(table_name)
+        FROM information_schema.tables
+        WHERE table_schema = 'public'
+          AND table_name LIKE 'cortex\\_%' ESCAPE '\\'
+        ORDER BY table_name
+        """
+    ).fetchall()
+    tables = [str(row[0]) for row in rows]
+    if not tables:
+        return
+    connection.execute(
+        f"TRUNCATE TABLE {', '.join(tables)} RESTART IDENTITY CASCADE"
+    )
+    connection.commit()
 
 
 # ---------------------------------------------------------------------------
@@ -44,13 +72,15 @@ def _container(_resolved_db_plan):
     if plan.mode != "container":
         yield None
         return
-    from testcontainers.postgres import PostgresContainer
-    try:
-        container = PostgresContainer(POSTGRES_IMAGE)
-        container.start()
-    except Exception:
+    if not container_fallback_enabled(os.getenv("CHIPS_TEST_ENABLE_CONTAINERS")):
         yield None
         return
+    if not can_start_container_backend(POSTGRES_IMAGE):
+        yield None
+        return
+    container = start_test_postgres_container(POSTGRES_IMAGE)
+    if container is None:
+        raise RuntimeError("test container backend disappeared after readiness preflight")
     try:
         yield container
     finally:
@@ -64,13 +94,11 @@ def _temp_db(_resolved_db_plan):
         yield None
         return
     assert plan.root_url is not None
-    cleanup_temporary_databases(plan.root_url)
     db_name, db_url = create_temporary_database(plan.root_url)
     try:
         yield {"name": db_name, "url": db_url, "root_url": plan.root_url}
     finally:
         drop_temporary_database(plan.root_url, db_name)
-        cleanup_temporary_databases(plan.root_url)
 
 
 @pytest.fixture(scope="session")
@@ -85,11 +113,13 @@ def psycopg_url(_container, _temp_db) -> str:
         pytest.skip(
             "No DB-backed test backend available: root Postgres unreachable and container backend unavailable"
         )
+    if not can_connect_url(urls[0]):
+        pytest.skip("Resolved DB-backed test backend is unreachable")
     return urls[0]
 
 
 @pytest.fixture(scope="session")
-def alembic_url(_container, _temp_db) -> str:
+def _chips_alembic_url(_container, _temp_db) -> str:
     """postgresql+psycopg:// URL for SQLAlchemy / Alembic."""
     urls = resolve_runtime_database_urls(
         explicit_url=_TEST_DB_URL,
@@ -100,6 +130,8 @@ def alembic_url(_container, _temp_db) -> str:
         pytest.skip(
             "No DB-backed test backend available: root Postgres unreachable and container backend unavailable"
         )
+    if not can_connect_url(urls[0]):
+        pytest.skip("Resolved DB-backed test backend is unreachable")
     return urls[1]
 
 
@@ -108,18 +140,30 @@ def alembic_url(_container, _temp_db) -> str:
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(scope="session")
-def _root_apply_migrations(alembic_url):
-    from alembic.config import Config
+def _root_apply_migrations(_chips_alembic_url):
     from alembic import command
 
-    cfg = Config("alembic.ini")
-    cfg.set_main_option("sqlalchemy.url", alembic_url)
-    command.upgrade(cfg, "head")
-
-
-@pytest.fixture(scope="session", autouse=True)
-def apply_migrations(_root_apply_migrations):
-    return _root_apply_migrations
+    alembic_url = _chips_alembic_url
+    if not alembic_url.startswith(("postgresql://", "postgresql+")):
+        raise RuntimeError("resolved test Alembic URL is not a PostgreSQL URL")
+    previous_test_url = os.environ.get("CHIPS_TEST_ALEMBIC_DB_URL")
+    previous_operational_url = os.environ.get("CHIPS_DB_URL")
+    os.environ["CHIPS_TEST_ALEMBIC_DB_URL"] = alembic_url
+    # Alembic's environment bootstrap may not retain Config.attributes. Bind the
+    # explicit disposable URL for both supported resolver paths during migration.
+    os.environ["CHIPS_DB_URL"] = alembic_url
+    try:
+        cfg = build_test_alembic_config(alembic_url)
+        command.upgrade(cfg, "head")
+    finally:
+        if previous_test_url is None:
+            os.environ.pop("CHIPS_TEST_ALEMBIC_DB_URL", None)
+        else:
+            os.environ["CHIPS_TEST_ALEMBIC_DB_URL"] = previous_test_url
+        if previous_operational_url is None:
+            os.environ.pop("CHIPS_DB_URL", None)
+        else:
+            os.environ["CHIPS_DB_URL"] = previous_operational_url
 
 
 # ---------------------------------------------------------------------------
@@ -127,15 +171,17 @@ def apply_migrations(_root_apply_migrations):
 # ---------------------------------------------------------------------------
 
 @pytest.fixture()
-def conn(psycopg_url):
+def conn(psycopg_url, _root_apply_migrations):
     """Isolated connection — all writes are rolled back after the test."""
-    if not _PSYCOPG_AVAILABLE:
+    if psycopg is None:
         pytest.skip("psycopg not available")
     connection = psycopg.connect(psycopg_url, autocommit=False)
     try:
+        _clear_cortex_test_data(connection)
         yield connection
     finally:
         connection.rollback()
+        _clear_cortex_test_data(connection)
         connection.close()
 
 

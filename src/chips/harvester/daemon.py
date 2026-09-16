@@ -2,15 +2,23 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Protocol
+from uuid import UUID
 
 import psycopg
 
 from chips.harvester.extractor import CommitMemoryExtractor
 from chips.harvester.git_reader import GitReader
 from chips.harvester.ingestion import GitIngestion
+from chips.harvester.lease import (
+    DEFAULT_ACTIVE_LEASE_TIMEOUT_SECONDS,
+    validate_active_lease_timeout,
+)
+from chips.harvester.repository_scope import RepositoryScope
 from chips.harvester.storage import HarvesterStore, PostgresHarvesterStore
-from chips.harvester.embedding import OllamaEmbedder
+from chips.harvester.embedding import TextEmbedder, embedding_space_identity
 from chips.memory.repository import MemoryRepository
+from chips.harvester.status_repository import HarvesterStatusRepository
 
 logger = logging.getLogger(__name__)
 
@@ -20,22 +28,48 @@ logger = logging.getLogger(__name__)
 _EMBED_BATCH_SIZE = 64
 
 
+class HeartbeatStatusWriter(Protocol):
+    """The isolated writer permitted to commit active lease heartbeats."""
+
+    def heartbeat(self, run_id: UUID) -> bool: ...
+
+
 class HarvesterDaemon:
     def __init__(
         self,
         conn: psycopg.Connection,
-        embedder: OllamaEmbedder,
+        embedder: TextEmbedder,
         repo_path: str,
         poll_interval: int = 60,
         extractor: CommitMemoryExtractor | None = None,
         harvester_store: HarvesterStore | None = None,
+        status_repository: HarvesterStatusRepository | None = None,
+        heartbeat_status_repository: HeartbeatStatusWriter | None = None,
+        active_lease_timeout_seconds: float = DEFAULT_ACTIVE_LEASE_TIMEOUT_SECONDS,
+        repository_scope: RepositoryScope | None = None,
     ) -> None:
+        active_lease_timeout_seconds = validate_active_lease_timeout(
+            active_lease_timeout_seconds
+        )
+        embed_timeout = getattr(embedder, "timeout_seconds", None)
+        if (
+            isinstance(embed_timeout, (int, float))
+            and not isinstance(embed_timeout, bool)
+            and embed_timeout >= active_lease_timeout_seconds
+        ):
+            raise ValueError(
+                "embedding timeout must be below active lease timeout so a heartbeat cannot expire mid-batch"
+            )
         self._conn = conn
         self._embedder = embedder
         self._repo_path = repo_path
         self._poll_interval = poll_interval
         self._extractor = extractor or CommitMemoryExtractor()
-        self._harvester_store = harvester_store or PostgresHarvesterStore(conn)
+        self._harvester_store = harvester_store or PostgresHarvesterStore(
+            conn, repository_scope=repository_scope
+        )
+        self._status_repository = status_repository or HarvesterStatusRepository(conn)
+        self._heartbeat_status_repository = heartbeat_status_repository
 
     def run_once(self, limit: int = 100) -> int:
         """Process new commits since last run. Returns count of memories written.
@@ -45,35 +79,42 @@ class HarvesterDaemon:
         one-time backfill call so `since_sha=None` doesn't silently cap at
         the newest 100 commits and skip everything older.
         """
-        since_sha = self._last_ingested_sha()
+        run_id = self._status_repository.mark_started(
+            poll_interval_seconds=self._poll_interval
+        )
+        try:
+            since_sha = self._last_ingested_sha()
+            reader = GitReader(self._repo_path)
+            commits = reader.commits_since(since_sha=since_sha, limit=limit)
+            return self._process_commits(commits, run_id)
+        except Exception as exc:
+            self._mark_run_failed(exc, run_id)
+            raise
 
-        reader = GitReader(self._repo_path)
-        commits = reader.commits_since(since_sha=since_sha, limit=limit)
-
-        if not commits:
-            return 0
-
-        GitIngestion(self._harvester_store).ingest_commits(commits)
-
-        repo = MemoryRepository(self._conn)
-        records = []
-        for commit in commits:
-            record = self._extractor.extract(commit)
-            if record is None:
-                continue
-            records.append(record)
-
-        for start in range(0, len(records), _EMBED_BATCH_SIZE):
-            chunk = records[start : start + _EMBED_BATCH_SIZE]
-            embeddings = self._embedder.embed_batch([r.content for r in chunk])
-            for record, embedding in zip(chunk, embeddings):
-                record.embedding = embedding
-
-        for record in records:
-            repo.insert(record)
-
-        self._conn.commit()
-        return len(records)
+    def replay_range(
+        self,
+        *,
+        start_exclusive_sha: str,
+        end_inclusive_sha: str,
+        limit: int,
+        run_id: UUID,
+        finalize_status: bool = True,
+    ) -> int:
+        """Replay one operator-approved, immutable commit range."""
+        try:
+            commits = GitReader(self._repo_path).commits_between(
+                start_exclusive_sha=start_exclusive_sha,
+                end_inclusive_sha=end_inclusive_sha,
+                limit=limit,
+            )
+            return self._process_commits(
+                commits,
+                run_id,
+                finalize_status=finalize_status,
+            )
+        except Exception as exc:
+            self._mark_run_failed(exc, run_id)
+            raise
 
     def run(self) -> None:
         """Poll indefinitely, processing new commits each cycle."""
@@ -89,3 +130,78 @@ class HarvesterDaemon:
 
     def _last_ingested_sha(self) -> str | None:
         return self._harvester_store.latest_ingested_sha()
+
+    def _process_commits(
+        self,
+        commits,
+        run_id: UUID,
+        *,
+        finalize_status: bool = True,
+    ) -> int:
+        self._refresh_lease(run_id)
+        if not commits:
+            if finalize_status:
+                self._mark_run_succeeded(run_id)
+            return 0
+
+        GitIngestion(self._harvester_store).ingest_commits(commits)
+        self._refresh_lease(run_id)
+
+        repo = MemoryRepository(self._conn)
+        records = []
+        for commit in commits:
+            record = self._extractor.extract(commit)
+            if record is not None:
+                records.append(record)
+        self._refresh_lease(run_id)
+
+        for start in range(0, len(records), _EMBED_BATCH_SIZE):
+            chunk = records[start : start + _EMBED_BATCH_SIZE]
+            self._refresh_lease(run_id)
+            embeddings = self._embedder.embed_batch([record.content for record in chunk])
+            if len(embeddings) != len(chunk):
+                raise ValueError(
+                    f"expected {len(chunk)} embeddings, received {len(embeddings)}"
+                )
+            embedding_space = _embedding_space_identity(self._embedder)
+            for record, embedding in zip(chunk, embeddings):
+                record.embedding = embedding
+                record.embedding_space = (
+                    dict(embedding_space) if embedding_space is not None else None
+                )
+
+        for record in records:
+            repo.insert(record)
+
+        self._conn.commit()
+        if finalize_status:
+            self._mark_run_succeeded(run_id)
+        return len(records)
+
+    def _mark_run_succeeded(self, run_id: UUID) -> None:
+        if not self._status_repository.mark_succeeded(
+            run_id,
+            poll_interval_seconds=self._poll_interval,
+        ):
+            logger.warning("Harvester run %s lost its lease before success", run_id)
+
+    def _mark_run_failed(self, exc: Exception, run_id: UUID) -> None:
+        self._conn.rollback()
+        if not self._status_repository.mark_failed(
+            str(exc),
+            run_id,
+            poll_interval_seconds=self._poll_interval,
+        ):
+            logger.warning("Harvester run %s lost its lease before failure", run_id)
+
+    def _refresh_lease(self, run_id: UUID) -> None:
+        """Commit liveness only through the isolated status writer."""
+        if self._heartbeat_status_repository is None:
+            return
+        if not self._heartbeat_status_repository.heartbeat(run_id):
+            raise RuntimeError("harvester lease was lost")
+
+
+def _embedding_space_identity(embedder: TextEmbedder) -> dict[str, object] | None:
+    """Compatibility seam for daemon-specific provenance tests."""
+    return embedding_space_identity(embedder)

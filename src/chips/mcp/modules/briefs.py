@@ -24,10 +24,11 @@ class BriefsModule:
         brief_id: str,
         outcome: str,
         notes: str | None = None,
+        edited_files: list[str] | None = None,
     ) -> dict:
         conn = self._conn_factory()
         try:
-            return _record_outcome(conn, brief_id, outcome, notes)
+            return _record_outcome(conn, brief_id, outcome, notes, edited_files)
         finally:
             conn.close()
 

@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from urllib.parse import urlsplit, urlunsplit
+import time
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import uuid
 from typing import Any
 
 import psycopg
+from psycopg import sql
 
 _CONNECT_TIMEOUT_SECONDS = 5
+_CONTAINER_STARTUP_TIMEOUT_SECONDS = 20
 
 
 @dataclass(frozen=True)
@@ -15,6 +18,32 @@ class TestDatabasePlan:
     mode: str
     url: str | None = None
     root_url: str | None = None
+
+
+@dataclass
+class TestPostgresContainer:
+    """Owned disposable Docker container used only by the test harness."""
+
+    _client: Any
+    _container: Any
+    _connection_url: str
+
+    def get_connection_url(self) -> str:
+        return self._connection_url
+
+    def stop(self) -> None:
+        try:
+            self._container.remove(force=True)
+        finally:
+            close = getattr(self._client, "close", None)
+            if callable(close):
+                close()
+
+
+def container_fallback_enabled(value: str | None) -> bool:
+    """Require an explicit opt-in before local tests create Docker resources."""
+
+    return value == "1"
 
 
 def build_test_database_plan(
@@ -51,13 +80,23 @@ def resolve_runtime_database_urls(
     container: Any | None,
 ) -> tuple[str, str] | None:
     if explicit_url:
-        return explicit_url, explicit_url.replace("postgresql://", "postgresql+psycopg://", 1)
+        psycopg_url = ensure_connect_timeout_query(explicit_url)
+        alembic_url = ensure_connect_timeout_query(
+            explicit_url.replace("postgresql://", "postgresql+psycopg://", 1)
+        )
+        return psycopg_url, alembic_url
     if temp_db:
-        url = temp_db["url"]
-        return url, url.replace("postgresql://", "postgresql+psycopg://", 1)
+        url = ensure_connect_timeout_query(temp_db["url"])
+        return url, ensure_connect_timeout_query(
+            temp_db["url"].replace("postgresql://", "postgresql+psycopg://", 1)
+        )
     if container is not None:
-        psycopg_url = container.get_connection_url().replace("postgresql+psycopg2://", "postgresql://")
-        alembic_url = container.get_connection_url().replace("postgresql+psycopg2", "postgresql+psycopg")
+        psycopg_url = ensure_connect_timeout_query(
+            container.get_connection_url().replace("postgresql+psycopg2://", "postgresql://")
+        )
+        alembic_url = ensure_connect_timeout_query(
+            container.get_connection_url().replace("postgresql+psycopg2", "postgresql+psycopg")
+        )
         return psycopg_url, alembic_url
     return None
 
@@ -66,7 +105,7 @@ def create_temporary_database(root_url: str, prefix: str = "chips_test_") -> tup
     db_name = prefix + uuid.uuid4().hex[:8]
     with _connect_root(root_url) as conn:
         with conn.cursor() as cur:
-            cur.execute(f'CREATE DATABASE "{db_name}"')
+            cur.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(db_name)))
     return db_name, replace_database_name(root_url, db_name)
 
 
@@ -77,7 +116,9 @@ def drop_temporary_database(root_url: str, db_name: str) -> None:
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
                 (db_name,),
             )
-            cur.execute(f'DROP DATABASE IF EXISTS "{db_name}"')
+            cur.execute(
+                sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(db_name))
+            )
 
 
 def cleanup_temporary_databases(root_url: str, prefix: str = "chips_test_") -> list[str]:
@@ -95,17 +136,112 @@ def cleanup_temporary_databases(root_url: str, prefix: str = "chips_test_") -> l
                     "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
                     (db_name,),
                 )
-                cur.execute(f'DROP DATABASE IF EXISTS "{db_name}"')
+                cur.execute(
+                    sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(db_name))
+                )
                 dropped.append(db_name)
     return dropped
 
 
 def can_connect_root(root_url: str) -> bool:
+    return can_connect_url(root_url)
+
+
+def can_connect_url(url: str) -> bool:
     try:
-        with _connect_root(root_url):
+        with psycopg.connect(
+            url,
+            autocommit=True,
+            connect_timeout=_CONNECT_TIMEOUT_SECONDS,
+        ):
             return True
-    except RuntimeError:
+    except psycopg.OperationalError:
         return False
+
+
+def can_start_container_backend(
+    image: str,
+    *,
+    timeout_seconds: int = _CONNECT_TIMEOUT_SECONDS,
+) -> bool:
+    """Return whether Docker can use an already-local test image promptly."""
+
+    try:
+        import docker
+        from docker.errors import DockerException
+    except ImportError:
+        return False
+
+    client = None
+    try:
+        client = docker.from_env(timeout=timeout_seconds)
+        client.ping()
+        client.images.get(image)
+    except DockerException:
+        return False
+    finally:
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
+    return True
+
+
+def start_test_postgres_container(
+    image: str,
+    *,
+    timeout_seconds: int = _CONNECT_TIMEOUT_SECONDS,
+) -> Any:
+    """Start a disposable Postgres container with an end-to-end deadline."""
+
+    import docker
+
+    client = None
+    container = None
+    try:
+        client = docker.from_env(timeout=timeout_seconds)
+        container = client.containers.run(
+            image,
+            detach=True,
+            environment={
+                "POSTGRES_USER": "test",
+                "POSTGRES_PASSWORD": "test",
+                "POSTGRES_DB": "test",
+            },
+            ports={"5432/tcp": None},
+        )
+        deadline = time.monotonic() + _CONTAINER_STARTUP_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            container.reload()
+            bindings = container.attrs["NetworkSettings"]["Ports"].get("5432/tcp")
+            if bindings:
+                port = bindings[0]["HostPort"]
+                url = f"postgresql://test:test@127.0.0.1:{port}/test"
+                try:
+                    connection = psycopg.connect(url, connect_timeout=timeout_seconds)
+                except psycopg.OperationalError:
+                    time.sleep(0.2)
+                    continue
+                connection.close()
+                return TestPostgresContainer(
+                    _client=client,
+                    _container=container,
+                    _connection_url=(
+                        "postgresql+psycopg2://test:test@127.0.0.1:"
+                        f"{port}/test"
+                    ),
+                )
+            time.sleep(0.2)
+        raise TimeoutError("test Postgres container did not become ready before deadline")
+    except Exception as error:
+        if container is not None:
+            try:
+                container.remove(force=True)
+            except Exception:
+                pass
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
+        raise RuntimeError("test Postgres container failed to start") from error
 
 
 def _connect_root(root_url: str) -> psycopg.Connection:
@@ -124,3 +260,42 @@ def _connect_root(root_url: str) -> psycopg.Connection:
 def replace_database_name(url: str, database_name: str) -> str:
     parts = urlsplit(url)
     return urlunsplit((parts.scheme, parts.netloc, f"/{database_name}", parts.query, parts.fragment))
+
+
+def ensure_connect_timeout_query(url: str, seconds: int = _CONNECT_TIMEOUT_SECONDS) -> str:
+    parts = urlsplit(url)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    if not query.get("connect_timeout", "").strip():
+        query["connect_timeout"] = str(seconds)
+    return urlunsplit(
+        (
+            parts.scheme,
+            parts.netloc,
+            parts.path,
+            urlencode(query),
+            parts.fragment,
+        )
+    )
+
+
+def build_test_alembic_config(
+    database_url: str,
+    *,
+    ini_path: str = "alembic.ini",
+    connect_timeout_seconds: int = _CONNECT_TIMEOUT_SECONDS,
+) -> Any:
+    """Build a test-only Alembic config with a bounded database connect.
+
+    Probe success cannot guarantee that the subsequent migration connection
+    remains available, so migrations must carry the same timeout guarantee.
+    """
+
+    from alembic.config import Config
+
+    cfg = Config(ini_path)
+    configured_url = ensure_connect_timeout_query(database_url, connect_timeout_seconds)
+    cfg.set_main_option("sqlalchemy.url", configured_url)
+    # ConfigParser state can be rewritten by Alembic's environment bootstrap.
+    # Keep the test-only URL outside that parser for deterministic migrations.
+    cfg.attributes["chips_test_database_url"] = configured_url
+    return cfg

@@ -1,0 +1,147 @@
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import site
+from subprocess import CompletedProcess
+import sys
+from typing import Any
+from unittest.mock import Mock
+from uuid import uuid4
+
+import pytest
+
+from chips.compiler.brief_snapshot_repository import ForwardBriefSnapshot
+from chips.compiler.models import ContextBrief, RetrievedItems
+from chips.evaluation.forward import ForwardTask
+from chips.evaluation.forward_baseline_compiler import compile_forward_brief_in_baseline
+
+
+def _task() -> ForwardTask:
+    return ForwardTask(
+        task_id="forward-baseline-compiler",
+        task_text="Compile a brief using only the baseline checkout.",
+        base_revision="a" * 40,
+        acceptance_contract_artifact_id="contract:forward-baseline-compiler",
+        task_kind="feature",
+        source_refs=("issue:forward-baseline-compiler",),
+    )
+
+
+def _brief(task: ForwardTask, brief_id) -> ContextBrief:
+    from datetime import UTC, datetime
+
+    return ContextBrief(
+        brief_id=brief_id,
+        task=task.task_text,
+        scope=None,
+        generated_at=datetime.now(UTC),
+        latency_ms=1,
+        task_kind=task.task_kind,
+        retrieved=RetrievedItems(),
+        ranked_signals=[],
+        hard_constraints=[],
+        compressed_context="baseline context",
+    )
+
+
+def test_compiler_uses_baseline_cwd_then_records_and_resolves_observed_provenance(
+    tmp_path: Path,
+) -> None:
+    task = _task()
+    brief_id = uuid4()
+    brief = _brief(task, brief_id)
+    commands: list[tuple[tuple[str, ...], Path, dict[str, Any], dict[str, str]]] = []
+    repository = Mock()
+    repository.get_forward_for_tenant.return_value = ForwardBriefSnapshot(
+        brief=brief, compiler_revision=task.base_revision
+    )
+    connection = Mock()
+
+    def run_process(command, **kwargs):
+        commands.append((tuple(command), kwargs["cwd"], json.loads(kwargs["input"]), kwargs["env"]))
+        return CompletedProcess(command, 0, stdout=json.dumps({"brief_id": str(brief_id)}), stderr="")
+
+    persisted = compile_forward_brief_in_baseline(
+        task,
+        worktree=tmp_path / "baseline",
+        tenant_id="tenant-a",
+        database_url="postgresql://evidence/chips",
+        environment={
+            "CHIPS_DB_URL": "postgresql://wrong/chips",
+            "PYTHONPATH": "preserve",
+            "UNRELATED": "kept",
+        },
+        connection_factory=lambda: connection,
+        repository_factory=lambda conn: repository,
+        run_process=run_process,
+        resolve_worktree_revision=lambda path: task.base_revision,
+    )
+
+    assert persisted.task is task
+    assert persisted.brief is brief
+    assert persisted.compiler_revision == task.base_revision
+    assert commands[0][0][:2] == (sys.executable, "-c")
+    assert commands[0][1] == tmp_path / "baseline"
+    assert commands[0][2] == {"task": task.task_text, "scope": None, "files": None, "tenant_id": "tenant-a"}
+    assert commands[0][3]["CHIPS_DB_URL"] == "postgresql://evidence/chips"
+    assert commands[0][3]["UNRELATED"] == "kept"
+    assert commands[0][3]["PYTHONPATH"] == (
+        f"{tmp_path / 'baseline' / 'src'}{os.pathsep}"
+        f"{site.getusersitepackages()}{os.pathsep}preserve"
+    )
+    repository.record_forward_compiler_revision.assert_called_once_with(
+        brief_id, "tenant-a", task.base_revision
+    )
+    repository.get_forward_for_tenant.assert_called_once_with(brief_id, "tenant-a")
+    connection.close.assert_called_once()
+
+
+def test_compiler_rejects_wrong_baseline_revision_before_subprocess_or_database(tmp_path: Path) -> None:
+    task = _task()
+    process_started = False
+
+    def run_process(command, **kwargs):
+        nonlocal process_started
+        process_started = True
+        raise AssertionError("must not start")
+
+    with pytest.raises(ValueError, match="checked-out revision"):
+        compile_forward_brief_in_baseline(
+            task,
+            worktree=tmp_path / "baseline",
+            tenant_id="tenant-a",
+            database_url="postgresql://evidence/chips",
+            environment={},
+            connection_factory=Mock(),
+            repository_factory=Mock(),
+            run_process=run_process,
+            resolve_worktree_revision=lambda path: "different-sha",
+        )
+
+    assert process_started is False
+
+
+def test_compiler_rejects_malformed_baseline_output_before_recording_provenance(tmp_path: Path) -> None:
+    task = _task()
+    repository = Mock()
+    connection = Mock()
+
+    with pytest.raises(ValueError, match="brief_id"):
+        compile_forward_brief_in_baseline(
+            task,
+            worktree=tmp_path / "baseline",
+            tenant_id="tenant-a",
+            database_url="postgresql://evidence/chips",
+            environment={},
+            connection_factory=lambda: connection,
+            repository_factory=lambda conn: repository,
+            run_process=lambda command, **kwargs: CompletedProcess(
+                command, 0, stdout=json.dumps({"brief_id": "not-a-uuid"}), stderr=""
+            ),
+            resolve_worktree_revision=lambda path: task.base_revision,
+        )
+
+    repository.record_forward_compiler_revision.assert_not_called()
+    connection.close.assert_not_called()

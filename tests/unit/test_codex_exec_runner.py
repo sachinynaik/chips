@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from chips.compiler.models import ContextBrief, RetrievedItems
+from chips.evaluation.codex_exec_runner import (
+    CodexExecConfig,
+    CodexProcessOutput,
+    _run_codex_process,
+    build_codex_prompt,
+    create_codex_forward_arm_session,
+    parse_codex_jsonl,
+)
+from chips.evaluation.forward import ForwardTask, PersistedBrief
+from chips.evaluation.forward_execution import ForwardAgentInput, ForwardArmRequest
+
+
+def _task() -> ForwardTask:
+    return ForwardTask(
+        task_id="codex-runner-pilot",
+        task_text="Add a deterministic forward-run adapter.",
+        base_revision="base-sha",
+        acceptance_contract_artifact_id="contract:codex-runner-pilot",
+        task_kind="feature",
+        source_refs=("issue:codex-runner-pilot",),
+    )
+
+
+def _brief() -> ContextBrief:
+    return ContextBrief(
+        brief_id=uuid4(),
+        task="Add a deterministic forward-run adapter.",
+        scope="evaluation",
+        generated_at=datetime.now(UTC),
+        latency_ms=1,
+        task_kind="feature",
+        retrieved=RetrievedItems(),
+        ranked_signals=[],
+        hard_constraints=["MUST NOT: fabricate telemetry"],
+        compressed_context="Use the existing forward evaluator.",
+    )
+
+
+def test_build_codex_prompt_keeps_baseline_to_the_normal_task_only() -> None:
+    task = _task()
+
+    assert build_codex_prompt(ForwardAgentInput(task=task, worktree=Path("worktree"), brief=None)) == (
+        task.task_text
+    )
+
+
+def test_build_codex_prompt_adds_a_delimited_persisted_brief_only_to_treatment() -> None:
+    task = _task()
+    prompt = build_codex_prompt(ForwardAgentInput(task=task, worktree=Path("worktree"), brief=_brief()))
+
+    assert prompt.startswith(task.task_text)
+    assert "<chips-brief>" in prompt
+    assert "</chips-brief>" in prompt
+    assert "MUST NOT: fabricate telemetry" in prompt
+    assert "Use the existing forward evaluator." in prompt
+
+
+def test_parse_codex_jsonl_reports_observed_command_and_usage_metrics() -> None:
+    execution = parse_codex_jsonl(
+        '\n'.join(
+            (
+                '{"type":"item.completed","item":{"type":"command_execution","exit_code":0}}',
+                '{"type":"item.completed","item":{"type":"command_execution","exit_code":1}}',
+                '{"type":"turn.completed","usage":{"input_tokens":11,"output_tokens":7,"cached_input_tokens":3}}',
+            )
+        ),
+        elapsed_seconds=2.5,
+    )
+
+    assert execution.completed is True
+    assert execution.tool_calls == 2
+    assert execution.tool_errors == 1
+    assert execution.input_tokens == 11
+    assert execution.output_tokens == 7
+    assert execution.cached_tokens == 3
+    assert execution.repair_loops is None
+
+
+def test_parse_codex_jsonl_leaves_tool_metrics_unavailable_without_tool_events() -> None:
+    execution = parse_codex_jsonl(
+        '{"type":"turn.completed","usage":{"input_tokens":11}}',
+        elapsed_seconds=2.5,
+    )
+
+    assert execution.completed is True
+    assert execution.tool_calls is None
+    assert execution.tool_errors is None
+
+
+def test_parse_codex_jsonl_fails_closed_when_a_turn_does_not_complete() -> None:
+    execution = parse_codex_jsonl('{"type":"turn.failed"}', elapsed_seconds=0.5)
+
+    assert execution.completed is False
+    assert execution.tool_calls is None
+    assert execution.input_tokens is None
+
+
+def test_parse_codex_jsonl_fails_closed_when_the_cli_exits_nonzero() -> None:
+    execution = parse_codex_jsonl(
+        '{"type":"turn.completed","usage":{"input_tokens":1}}',
+        elapsed_seconds=0.5,
+        returncode=1,
+    )
+
+    assert execution.completed is False
+    assert execution.input_tokens == 1
+    assert execution.tool_errors == 1
+
+
+def test_factory_uses_a_fresh_ephemeral_json_session_and_preserves_worktree() -> None:
+    task = _task()
+    brief = _brief()
+    calls: list[tuple[list[str], str, Path]] = []
+    config = CodexExecConfig(command=("codex", "exec"), model="gpt-5-codex")
+
+    def run_process(command: list[str], prompt: str, cwd: Path) -> CodexProcessOutput:
+        calls.append((command, prompt, cwd))
+        return CodexProcessOutput(
+            stdout='{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":2}}',
+            returncode=0,
+        )
+
+    session = create_codex_forward_arm_session(
+        ForwardArmRequest(
+            task=task,
+            arm="baseline",
+            worktree=Path("isolated-worktree"),
+            persisted_brief=PersistedBrief(
+                task=task,
+                brief=brief,
+                base_revision=task.base_revision,
+                brief_artifact_id=f"brief:{brief.brief_id}",
+            ),
+        ),
+        config=config,
+        run_process=run_process,
+        verify=lambda worktree, changed_paths: None,  # type: ignore[arg-type]
+    )
+
+    result = session.run(ForwardAgentInput(task=task, worktree=Path("isolated-worktree"), brief=None))
+
+    assert result.completed is True
+    assert len(calls) == 1
+    command, prompt, cwd = calls[0]
+    assert command == [
+        "codex",
+        "exec",
+        "--json",
+        "--ephemeral",
+        "--sandbox",
+        "workspace-write",
+        "--model",
+        "gpt-5-codex",
+    ]
+    assert prompt == task.task_text
+    assert cwd == Path("isolated-worktree")
+    assert session.session_id
+    assert session.evidence_store_id
+
+
+def test_factory_rejects_task_or_worktree_substitution() -> None:
+    task = _task()
+    brief = _brief()
+    request = ForwardArmRequest(
+        task=task,
+        arm="baseline",
+        worktree=Path("isolated-worktree"),
+        persisted_brief=PersistedBrief(
+            task=task,
+            brief=brief,
+            base_revision=task.base_revision,
+            brief_artifact_id=f"brief:{brief.brief_id}",
+        ),
+    )
+    session = create_codex_forward_arm_session(
+        request,
+        config=CodexExecConfig(),
+        verify=lambda worktree, changed_paths: None,  # type: ignore[arg-type]
+        run_process=lambda command, prompt, cwd: CodexProcessOutput("", 0),
+    )
+
+    with pytest.raises(ValueError, match="assigned forward arm"):
+        session.run(ForwardAgentInput(task=task, worktree=Path("other-worktree"), brief=None))
+
+
+def test_process_uses_platform_default_and_sets_live_g2s2_parent(monkeypatch) -> None:
+    captured: dict = {}
+
+    def fake_run(*args, **kwargs):
+        captured.update(kwargs)
+        captured["args"] = args
+        return SimpleNamespace(stdout="", returncode=0)
+
+    monkeypatch.delenv("G2S2_CLI_PID", raising=False)
+    monkeypatch.setattr("chips.evaluation.codex_exec_runner.subprocess.run", fake_run)
+
+    _run_codex_process([*CodexExecConfig().command, "--json"], "task", Path("repo"))
+
+    expected = "codex.cmd" if os.name == "nt" else "codex"
+    assert captured["args"][0][0] == expected
+    assert captured["env"]["G2S2_CLI_PID"] == str(os.getpid())
+
+
+def test_process_preserves_caller_g2s2_parent(monkeypatch) -> None:
+    captured: dict = {}
+
+    def fake_run(*args, **kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(stdout="", returncode=0)
+
+    monkeypatch.setenv("G2S2_CLI_PID", "caller-owned")
+    monkeypatch.setattr("chips.evaluation.codex_exec_runner.subprocess.run", fake_run)
+
+    _run_codex_process(["codex", "exec"], "task", Path("repo"))
+
+    assert captured["env"]["G2S2_CLI_PID"] == "caller-owned"

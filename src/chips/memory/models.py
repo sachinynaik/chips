@@ -25,6 +25,7 @@ class MemoryRecord:
     confidence: float = 0.8
     structured_findings: dict = field(default_factory=dict)
     embedding: list[float] | None = None
+    embedding_space: dict[str, object] | None = None
     id: UUID | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None

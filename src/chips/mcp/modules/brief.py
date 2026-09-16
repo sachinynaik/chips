@@ -7,9 +7,11 @@ from mcp.server.fastmcp import FastMCP
 
 from chips.compiler.builder import BriefBuilder
 from chips.compiler.compressor import OllamaCompressor
+from chips.compiler.file_selection import FileSelection
 from chips.compiler.models import EvidenceBundle, EvidenceItem
 from chips.compiler.policy import PolicyLoader
-from chips.harvester.embedding import OllamaEmbedder
+from chips.harvester.embedding import TextEmbedder
+from chips.harvester.repository_scope import RepositoryScope
 
 
 def _evidence_item_to_wire(e: EvidenceItem) -> dict:
@@ -40,20 +42,39 @@ def evidence_bundle_to_wire(bundle: EvidenceBundle | None) -> dict | None:
     }
 
 
+def file_selection_to_wire(selection: FileSelection) -> dict:
+    """Serialize selected-file provenance without exposing internal UUID objects."""
+    return {
+        "origin": selection.origin.value,
+        "repository_id": str(selection.repository_id) if selection.repository_id else None,
+        "candidate_limit": selection.candidate_limit,
+        "items": [
+            {
+                "path": item.path,
+                "source_commit_ids": list(item.source_commit_ids),
+            }
+            for item in selection.items
+        ],
+        "rejected_candidate_count": selection.rejected_candidate_count,
+    }
+
+
 class BriefModule:
     name = "brief"
 
     def __init__(
         self,
         conn_factory: Callable[[], psycopg.Connection],
-        embedder: OllamaEmbedder,
+        embedder: TextEmbedder,
         compressor: OllamaCompressor,
         policy_loader: PolicyLoader,
+        repository_scope: RepositoryScope | None = None,
     ) -> None:
         self._conn_factory = conn_factory
         self._embedder = embedder
         self._compressor = compressor
         self._policy_loader = policy_loader
+        self._repository_scope = repository_scope
 
     def get_context_brief(
         self,
@@ -72,6 +93,7 @@ class BriefModule:
                 self._embedder,
                 self._compressor,
                 policy_loader=self._policy_loader,
+                repository_scope=self._repository_scope,
             )
             brief = builder.build_and_log(
                 task, scope=scope, files=files, tenant_id=tenant_id
@@ -110,6 +132,7 @@ class BriefModule:
             "retrieved_memories": brief.retrieved.memories,
             "forbidden_edits": brief.forbidden_edits,
             "allowed_edits": brief.allowed_edits,
+            "file_selection": file_selection_to_wire(brief.file_selection),
             "evidence_bundle": evidence_bundle_to_wire(brief.evidence_bundle),
         }
 

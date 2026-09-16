@@ -12,6 +12,7 @@ import json
 from uuid import UUID
 
 import psycopg
+from psycopg import sql
 
 from chips.compiler.models import DecisionLogEntry
 from chips.tenant import build_tenant_scope
@@ -72,9 +73,14 @@ class DecisionLogRepository:
     ) -> DecisionLogEntry | None:
         """Read one decision by id, tenant-scoped (None = unscoped/admin read)."""
         scoped = build_tenant_scope(["id = %s"], [str(decision_id)], tenant_id)
-        row = self._conn.execute(  # type: ignore[arg-type]
-            f"SELECT {_SELECT_COLS} FROM cortex_decision_log "
-            f"WHERE {' AND '.join(scoped.conditions)}",
+        conditions = [sql.SQL("id = %s")]
+        if tenant_id is not None:
+            conditions.append(sql.SQL("tenant_id = %s"))
+        query = sql.SQL("SELECT {} FROM cortex_decision_log WHERE {}").format(
+            sql.SQL(_SELECT_COLS), sql.SQL(" AND ").join(conditions)
+        )
+        row = self._conn.execute(
+            query,
             tuple(scoped.params),
         ).fetchone()
         return self._row_to_entry(row) if row else None
@@ -84,10 +90,14 @@ class DecisionLogRepository:
     ) -> list[DecisionLogEntry]:
         """All decisions logged for a brief, oldest first, tenant-scoped."""
         scoped = build_tenant_scope(["brief_id = %s"], [str(brief_id)], tenant_id)
-        rows = self._conn.execute(  # type: ignore[arg-type]
-            f"SELECT {_SELECT_COLS} FROM cortex_decision_log "
-            f"WHERE {' AND '.join(scoped.conditions)} "
-            f"ORDER BY created_at ASC, id ASC",
+        conditions = [sql.SQL("brief_id = %s")]
+        if tenant_id is not None:
+            conditions.append(sql.SQL("tenant_id = %s"))
+        query = sql.SQL(
+            "SELECT {} FROM cortex_decision_log WHERE {} ORDER BY created_at ASC, id ASC"
+        ).format(sql.SQL(_SELECT_COLS), sql.SQL(" AND ").join(conditions))
+        rows = self._conn.execute(
+            query,
             tuple(scoped.params),
         ).fetchall()
         return [self._row_to_entry(r) for r in rows]
@@ -103,9 +113,14 @@ class DecisionLogRepository:
         scoped = build_tenant_scope(
             ["id = %s"], [str(decision_id)], tenant_id
         )
-        result = self._conn.execute(  # type: ignore[arg-type]
-            f"UPDATE cortex_decision_log SET verifier_outcome = %s::jsonb "
-            f"WHERE {' AND '.join(scoped.conditions)}",
+        conditions = [sql.SQL("id = %s"), sql.SQL("verifier_outcome IS NULL")]
+        if tenant_id is not None:
+            conditions.append(sql.SQL("tenant_id = %s"))
+        query = sql.SQL(
+            "UPDATE cortex_decision_log SET verifier_outcome = %s::jsonb WHERE {}"
+        ).format(sql.SQL(" AND ").join(conditions))
+        result = self._conn.execute(
+            query,
             tuple([json.dumps(outcome), *scoped.params]),
         )
         self._conn.commit()

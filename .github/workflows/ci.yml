@@ -135,12 +135,10 @@ jobs:
         run: |
           uv run python - <<'PY'
           import os
-          from alembic.config import Config
           from alembic import command
-          cfg = Config("alembic.ini")
+          from chips.testing.db_harness import build_test_alembic_config
           url = os.environ["CHIPS_TEST_DB_URL"].replace("postgresql://", "postgresql+psycopg://", 1)
-          cfg.set_main_option("sqlalchemy.url", url)
-          command.upgrade(cfg, "head")
+          command.upgrade(build_test_alembic_config(url), "head")
           print("migrated to head")
           PY
 

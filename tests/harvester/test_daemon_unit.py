@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
+from uuid import UUID
+
+import pytest
 
 from chips.harvester.daemon import HarvesterDaemon
 from chips.harvester.embedding import OllamaEmbedder
@@ -22,7 +25,7 @@ def _commit(**kwargs) -> CommitRecord:
 
 def _conn() -> MagicMock:
     conn = MagicMock()
-    conn.execute.return_value.fetchone.return_value = None
+    conn.execute.return_value.fetchone.return_value = ("owned",)
     return conn
 
 
@@ -34,11 +37,14 @@ def _embedder() -> MagicMock:
 
 
 def _daemon(extractor=None, **kwargs) -> HarvesterDaemon:
+    harvester_store = kwargs.pop("harvester_store", MagicMock())
+    harvester_store.latest_ingested_sha.return_value = None
     return HarvesterDaemon(
         conn=_conn(),
         embedder=_embedder(),
         repo_path=".",
         extractor=extractor,
+        harvester_store=harvester_store,
         **kwargs,
     )
 
@@ -56,6 +62,30 @@ def _run_with_commits(daemon: HarvesterDaemon, commits: list[CommitRecord]) -> i
 def test_daemon_uses_default_extractor_when_none_provided():
     daemon = _daemon()
     assert isinstance(daemon._extractor, CommitMemoryExtractor)
+
+
+def test_daemon_rejects_embedding_timeout_that_can_expire_active_lease():
+    embedder = _embedder()
+    embedder.timeout_seconds = 300.0
+
+    with pytest.raises(ValueError, match="embedding timeout must be below active lease timeout"):
+        HarvesterDaemon(
+            conn=_conn(),
+            embedder=embedder,
+            repo_path=".",
+            active_lease_timeout_seconds=300.0,
+        )
+
+
+@pytest.mark.parametrize("lease_timeout", [0.0, float("inf")])
+def test_daemon_rejects_nonpositive_or_nonfinite_active_lease_timeout(lease_timeout):
+    with pytest.raises(ValueError, match="positive finite"):
+        HarvesterDaemon(
+            conn=_conn(),
+            embedder=_embedder(),
+            repo_path=".",
+            active_lease_timeout_seconds=lease_timeout,
+        )
 
 
 def test_daemon_uses_provided_extractor():
@@ -215,3 +245,167 @@ def test_daemon_run_once_passes_explicit_limit_through_for_backfill():
                 mock_reader.return_value.commits_since.return_value = []
                 daemon.run_once(limit=100_000)
     mock_reader.return_value.commits_since.assert_called_once_with(since_sha=None, limit=100_000)
+
+
+def test_daemon_marks_started_and_succeeded_even_when_no_new_commits():
+    status_repo = MagicMock()
+    heartbeat_repo = MagicMock()
+    run_id = UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+    status_repo.mark_started.return_value = run_id
+    daemon = _daemon(
+        status_repository=status_repo,
+        heartbeat_status_repository=heartbeat_repo,
+    )
+
+    with patch("chips.harvester.daemon.GitReader") as mock_reader:
+        with patch("chips.harvester.daemon.GitIngestion"):
+            with patch("chips.harvester.daemon.MemoryRepository"):
+                mock_reader.return_value.commits_since.return_value = []
+                assert daemon.run_once() == 0
+
+    status_repo.mark_started.assert_called_once_with(poll_interval_seconds=60)
+    status_repo.mark_succeeded.assert_called_once_with(run_id, poll_interval_seconds=60)
+    status_repo.mark_failed.assert_not_called()
+    heartbeat_repo.heartbeat.assert_called_once_with(run_id)
+    status_repo.heartbeat.assert_not_called()
+
+
+def test_daemon_marks_failed_when_run_once_raises():
+    conn = _conn()
+    status_repo = MagicMock()
+    heartbeat_repo = MagicMock()
+    run_id = UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+    status_repo.mark_started.return_value = run_id
+    daemon = HarvesterDaemon(
+        conn=conn,
+        embedder=_embedder(),
+        repo_path=".",
+        status_repository=status_repo,
+        heartbeat_status_repository=heartbeat_repo,
+    )
+
+    with patch("chips.harvester.daemon.GitReader") as mock_reader:
+        mock_reader.return_value.commits_since.side_effect = RuntimeError("boom")
+        try:
+            daemon.run_once()
+            assert False, "expected RuntimeError"
+        except RuntimeError as exc:
+            assert str(exc) == "boom"
+
+    status_repo.mark_started.assert_called_once_with(poll_interval_seconds=60)
+    status_repo.mark_succeeded.assert_not_called()
+    status_repo.mark_failed.assert_called_once_with(
+        "boom", run_id, poll_interval_seconds=60
+    )
+    conn.rollback.assert_called_once_with()
+
+
+def test_daemon_rolls_back_and_marks_failed_when_extraction_is_interrupted():
+    conn = _conn()
+    status_repo = MagicMock()
+    heartbeat_repo = MagicMock()
+    run_id = UUID("abababab-abab-abab-abab-abababababab")
+    status_repo.mark_started.return_value = run_id
+    extractor = MagicMock(spec=CommitMemoryExtractor)
+    extractor.extract.side_effect = RuntimeError("extraction interrupted")
+    daemon = HarvesterDaemon(
+        conn=conn,
+        embedder=_embedder(),
+        repo_path=".",
+        extractor=extractor,
+        status_repository=status_repo,
+        heartbeat_status_repository=heartbeat_repo,
+    )
+
+    with patch("chips.harvester.daemon.GitReader") as mock_reader:
+        with patch("chips.harvester.daemon.GitIngestion") as mock_ingestion:
+            with patch("chips.harvester.daemon.MemoryRepository"):
+                mock_reader.return_value.commits_since.return_value = [_commit()]
+                with pytest.raises(RuntimeError, match="extraction interrupted"):
+                    daemon.run_once()
+
+    mock_ingestion.return_value.ingest_commits.assert_called_once_with([_commit()])
+    conn.rollback.assert_called_once_with()
+    status_repo.mark_failed.assert_called_once_with(
+        "extraction interrupted", run_id, poll_interval_seconds=60
+    )
+    status_repo.mark_succeeded.assert_not_called()
+
+
+def test_daemon_raises_when_a_dedicated_heartbeat_loses_the_lease():
+    status_repo = MagicMock()
+    heartbeat_repo = MagicMock()
+    run_id = UUID("cccccccc-cccc-cccc-cccc-cccccccccccc")
+    status_repo.mark_started.return_value = run_id
+    heartbeat_repo.heartbeat.return_value = False
+    daemon = _daemon(
+        status_repository=status_repo,
+        heartbeat_status_repository=heartbeat_repo,
+    )
+
+    with patch("chips.harvester.daemon.GitReader") as mock_reader:
+        mock_reader.return_value.commits_since.return_value = []
+        try:
+            daemon.run_once()
+            assert False, "expected lost lease error"
+        except RuntimeError as exc:
+            assert str(exc) == "harvester lease was lost"
+
+    status_repo.mark_failed.assert_called_once_with(
+        "harvester lease was lost", run_id, poll_interval_seconds=60
+    )
+
+
+def test_daemon_replay_range_acquires_replay_lease_and_uses_fixed_bounds():
+    status_repo = MagicMock()
+    heartbeat_repo = MagicMock()
+    run_id = UUID("dddddddd-dddd-dddd-dddd-dddddddddddd")
+    daemon = _daemon(
+        status_repository=status_repo,
+        heartbeat_status_repository=heartbeat_repo,
+    )
+
+    with patch("chips.harvester.daemon.GitReader") as mock_reader:
+        mock_reader.return_value.commits_between.return_value = []
+        assert (
+            daemon.replay_range(
+                start_exclusive_sha="base-sha",
+                end_inclusive_sha="target-sha",
+                limit=25,
+                run_id=run_id,
+            )
+            == 0
+        )
+
+    mock_reader.return_value.commits_between.assert_called_once_with(
+        start_exclusive_sha="base-sha",
+        end_inclusive_sha="target-sha",
+        limit=25,
+    )
+    status_repo.mark_started.assert_not_called()
+    status_repo.mark_replaying.assert_not_called()
+    status_repo.mark_succeeded.assert_called_once_with(run_id, poll_interval_seconds=60)
+    heartbeat_repo.heartbeat.assert_called_once_with(run_id)
+
+
+def test_controller_owned_replay_does_not_terminalize_status_before_checkpoint():
+    status_repo = MagicMock()
+    heartbeat_repo = MagicMock()
+    run_id = UUID("efefefef-efef-efef-efef-efefefefefef")
+    daemon = _daemon(
+        status_repository=status_repo,
+        heartbeat_status_repository=heartbeat_repo,
+    )
+
+    with patch("chips.harvester.daemon.GitReader") as mock_reader:
+        mock_reader.return_value.commits_between.return_value = []
+        assert daemon.replay_range(
+            start_exclusive_sha="base-sha",
+            end_inclusive_sha="target-sha",
+            limit=25,
+            run_id=run_id,
+            finalize_status=False,
+        ) == 0
+
+    status_repo.mark_succeeded.assert_not_called()
+    heartbeat_repo.heartbeat.assert_called_once_with(run_id)

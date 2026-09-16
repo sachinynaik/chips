@@ -1,8 +1,11 @@
-"""RED: git ingestion into DB tests."""
-import pytest
+"""Git ingestion into DB tests."""
+
+from uuid import UUID
+
 from chips.harvester.git_reader import CommitRecord
 from chips.harvester.ingestion import GitIngestion
-from chips.harvester.storage import PostgresHarvesterStore
+from chips.harvester.repository_scope import RepositoryScope
+from chips.harvester.storage import PostgresHarvesterStore, RepositoryScopeCollisionError
 from chips.compiler.retrieval import retrieve_file_signals
 
 
@@ -14,6 +17,46 @@ def _make_commit(sha: str, files: list[str]) -> CommitRecord:
         message=f"commit {sha}",
         files_changed=files,
     )
+
+
+def test_scoped_raw_git_truth_persists_scope_and_rejects_cross_repository_sha(conn):
+    """Raw Git records are repository-scoped before compiler reads can use them."""
+    tenant_id = UUID("45ef1f5d-69c1-4c17-b64a-1172c15b0851")
+    scope = RepositoryScope.from_values(
+        repository_id="d5d71284-94aa-4a8c-93ac-d1677e797c39",
+        tenant_id=str(tenant_id),
+    )
+    other_scope = RepositoryScope.from_values(
+        repository_id="ee1fa2b2-e565-495b-b4db-9f8d02f08ae4",
+        tenant_id=str(tenant_id),
+    )
+    commit = _make_commit("scoped-raw-git-sha", ["src/safe.py"])
+
+    store = PostgresHarvesterStore(conn, repository_scope=scope)
+    store.append_git_commits([commit])
+    store.commit()
+
+    row = conn.execute(
+        "SELECT repository_id, tenant_id FROM cortex_git_commits WHERE sha = %s",
+        (commit.sha,),
+    ).fetchone()
+    assert row == (scope.repository_id, tenant_id)
+    assert store.files_for_commit_sources([commit.sha]) == {commit.sha: ["src/safe.py"]}
+
+    other_store = PostgresHarvesterStore(conn, repository_scope=other_scope)
+    assert other_store.files_for_commit_sources([commit.sha]) == {}
+    try:
+        other_store.append_git_commits([commit])
+    except RepositoryScopeCollisionError:
+        other_store.rollback()
+    else:
+        raise AssertionError("a SHA must not move between repository scopes")
+
+    persisted_scope = conn.execute(
+        "SELECT repository_id FROM cortex_git_commits WHERE sha = %s",
+        (commit.sha,),
+    ).fetchone()
+    assert persisted_scope == (scope.repository_id,)
 
 
 def test_ingest_commit_stored_in_db(conn):
@@ -361,3 +404,60 @@ def test_all_derived_tables_are_rebuildable_from_git_commits(conn):
     assert rebuilt_pairs == original_pairs
     assert rebuilt_signals == original_signals
     assert rebuilt_snapshots == original_snapshots
+
+
+def test_rebuild_preserves_batch_cochange_entropy_for_historical_snapshots(conn):
+    """Rebuild must retain the batch semantics used when snapshots were written."""
+    ingestion = GitIngestion(conn)
+    commits = [
+        CommitRecord(
+            sha="entropy101",
+            author="test",
+            committed_at="2026-05-12T12:00:00+00:00",
+            message="feat: first related change",
+            files_changed=["src/focal.py", "src/first_partner.py"],
+        ),
+        CommitRecord(
+            sha="entropy101b",
+            author="test",
+            committed_at="2026-05-12T13:00:00+00:00",
+            message="feat: first related change follow-up",
+            files_changed=["src/focal.py", "src/first_partner.py"],
+        ),
+        CommitRecord(
+            sha="entropy102",
+            author="test",
+            committed_at="2026-05-13T12:00:00+00:00",
+            message="feat: second related change",
+            files_changed=["src/focal.py", "src/second_partner.py"],
+        ),
+        CommitRecord(
+            sha="entropy102b",
+            author="test",
+            committed_at="2026-05-13T13:00:00+00:00",
+            message="feat: second related change follow-up",
+            files_changed=["src/focal.py", "src/second_partner.py"],
+        ),
+    ]
+
+    ingestion.ingest_commits(commits)
+    original_entropy = conn.execute(
+        """
+        SELECT cochange_entropy
+        FROM cortex_file_signal_snapshots
+        WHERE basis_sha = 'entropy101' AND file_path = 'src/focal.py'
+        """
+    ).fetchone()[0]
+
+    GitIngestion(PostgresHarvesterStore(conn)).rebuild_derived_from_truth()
+
+    rebuilt_entropy = conn.execute(
+        """
+        SELECT cochange_entropy
+        FROM cortex_file_signal_snapshots
+        WHERE basis_sha = 'entropy101' AND file_path = 'src/focal.py'
+        """
+    ).fetchone()[0]
+
+    assert original_entropy > 0.0
+    assert rebuilt_entropy == original_entropy

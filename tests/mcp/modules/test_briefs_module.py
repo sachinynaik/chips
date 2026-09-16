@@ -44,7 +44,7 @@ def test_get_brief_returns_brief_row():
     conn = MagicMock()
     conn.execute.return_value.fetchone.return_value = (
         brief_id, "fix auth crash", "auth", "2026-05-01T00:00:00+00:00",
-        150, "context text", None, None,
+        150, "context text", None, None, None,
     )
     module = _module_with_conn(conn)
     result = module.get_brief(brief_id)
@@ -66,7 +66,7 @@ def test_get_brief_returns_compressed_context():
     conn = MagicMock()
     conn.execute.return_value.fetchone.return_value = (
         brief_id, "add dark mode", None, "2026-05-01T00:00:00+00:00",
-        200, "## Constraints\n- never break auth", None, None,
+        200, "## Constraints\n- never break auth", None, None, None,
     )
     module = _module_with_conn(conn)
     result = module.get_brief(brief_id)
@@ -78,7 +78,7 @@ def test_get_brief_includes_outcome_fields():
     conn = MagicMock()
     conn.execute.return_value.fetchone.return_value = (
         brief_id, "task", "scope", "2026-05-01T00:00:00+00:00",
-        100, "context", "success", "2026-05-01T01:00:00+00:00",
+        100, "context", "success", "2026-05-01T01:00:00+00:00", None,
     )
     module = _module_with_conn(conn)
     result = module.get_brief(brief_id)

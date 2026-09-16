@@ -1,0 +1,133 @@
+"""Future-task usefulness-pilot contracts with no post-task truth.
+
+These types intentionally do not share the historical replay model.  A forward
+pilot can bind a normal task and its persisted CHIPS brief to deterministic
+verification evidence, but cannot represent an accepted patch or revision.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from chips.compiler.models import ContextBrief
+from chips.compiler.verification import VerificationResult
+
+
+def _require_nonblank(value: str, *, field_name: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field_name} is required")
+
+
+def _validate_artifact_ids(
+    artifact_ids: tuple[str, ...], *, field_name: str, required: bool = False
+) -> tuple[str, ...]:
+    if required and not artifact_ids:
+        raise ValueError(f"{field_name} are required")
+    if any(not isinstance(artifact_id, str) or not artifact_id.strip() for artifact_id in artifact_ids):
+        raise ValueError(f"{field_name} must not contain blank IDs")
+    if len(set(artifact_ids)) != len(artifact_ids):
+        raise ValueError(f"{field_name} must not contain duplicate IDs")
+    return artifact_ids
+
+
+@dataclass(frozen=True, slots=True)
+class ForwardTask:
+    """A prospective user task with no accepted-change evaluation truth."""
+
+    task_id: str
+    task_text: str
+    base_revision: str
+    acceptance_contract_artifact_id: str
+    task_kind: str
+    source_refs: tuple[str, ...]
+    requires_property_evidence: bool = False
+    requires_mutation_evidence: bool = False
+
+    def __post_init__(self) -> None:
+        for field_name in (
+            "task_id",
+            "task_text",
+            "base_revision",
+            "acceptance_contract_artifact_id",
+            "task_kind",
+        ):
+            _require_nonblank(getattr(self, field_name), field_name=field_name)
+        _validate_artifact_ids(self.source_refs, field_name="source_refs", required=True)
+        if type(self.requires_property_evidence) is not bool:
+            raise ValueError("requires_property_evidence must be a bool")
+        if type(self.requires_mutation_evidence) is not bool:
+            raise ValueError("requires_mutation_evidence must be a bool")
+
+
+@dataclass(frozen=True, slots=True)
+class PersistedBrief:
+    """An immutable brief artifact bound to the task revision it was compiled for."""
+
+    task: ForwardTask
+    brief: ContextBrief
+    base_revision: str
+    brief_artifact_id: str
+    compiler_revision: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.brief.task != self.task.task_text:
+            raise ValueError("brief task_text must match the forward task")
+        if self.base_revision != self.task.base_revision:
+            raise ValueError("base_revision must match the forward task")
+        if self.compiler_revision is not None and self.compiler_revision != self.task.base_revision:
+            raise ValueError("compiler_revision must match the forward task base_revision")
+        expected_artifact_id = f"brief:{self.brief.brief_id}"
+        if self.brief_artifact_id != expected_artifact_id:
+            raise ValueError("brief_artifact_id must match the ContextBrief identity")
+
+
+@dataclass(frozen=True, slots=True)
+class ForwardVerificationEvidence:
+    """Lossless deterministic evidence used to evaluate one forward pilot task."""
+
+    verification: VerificationResult
+    property_test_artifact_ids: tuple[str, ...] = ()
+    mutation_test_artifact_ids: tuple[str, ...] = ()
+    changed_path_artifact_id: str = ""
+
+    def __post_init__(self) -> None:
+        _validate_artifact_ids(
+            self.property_test_artifact_ids,
+            field_name="property_test_artifact_ids",
+        )
+        _validate_artifact_ids(
+            self.mutation_test_artifact_ids,
+            field_name="mutation_test_artifact_ids",
+        )
+        all_test_artifact_ids = (
+            self.property_test_artifact_ids + self.mutation_test_artifact_ids
+        )
+        if len(set(all_test_artifact_ids)) != len(all_test_artifact_ids):
+            raise ValueError("property and mutation evidence must not contain duplicate IDs")
+        _require_nonblank(
+            self.changed_path_artifact_id,
+            field_name="changed_path_artifact_id",
+        )
+        cited_artifact_ids = {
+            artifact_id
+            for check in self.verification.checks
+            for artifact_id in check.source_artifact_ids
+        }
+        uncited = set(all_test_artifact_ids).difference(cited_artifact_ids)
+        if uncited:
+            raise ValueError("property and mutation evidence must be cited by a verifier check")
+
+    def is_accepted_for(self, task: ForwardTask) -> bool:
+        """Return acceptance only from an accepted deterministic verification result.
+
+        The changed-path artifact provides provenance only; it never changes this
+        outcome.  Task-declared property/mutation requirements fail closed.
+        """
+
+        if self.verification.outcome != "accepted":
+            return False
+        if task.requires_property_evidence and not self.property_test_artifact_ids:
+            return False
+        if task.requires_mutation_evidence and not self.mutation_test_artifact_ids:
+            return False
+        return True

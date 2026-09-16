@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 
 import httpx
 
@@ -55,7 +56,7 @@ class OllamaCompressor:
     def compress(
         self,
         hard_constraints: list[str],
-        soft_items: list[str | SoftContextItem],
+        soft_items: Sequence[str | SoftContextItem],
         task: str,
     ) -> str:
         compressed, _ = self.compress_with_trace(hard_constraints, soft_items, task)
@@ -64,7 +65,7 @@ class OllamaCompressor:
     def compress_with_trace(
         self,
         hard_constraints: list[str],
-        soft_items: list[str | SoftContextItem],
+        soft_items: Sequence[str | SoftContextItem],
         task: str,
     ) -> tuple[str, dict[str, list[str]]]:
         normalized = self._normalize_items(soft_items)
@@ -89,7 +90,7 @@ class OllamaCompressor:
         }
 
     def _normalize_items(
-        self, items: list[str | SoftContextItem]
+        self, items: Sequence[str | SoftContextItem]
     ) -> list[SoftContextItem]:
         normalized: list[SoftContextItem] = []
         for index, item in enumerate(items):
@@ -170,10 +171,12 @@ class OllamaCompressor:
         self, items: list[str | SoftContextItem]
     ) -> list[str | SoftContextItem]:
         normalized = self._normalize_items(items)
-        kept = self._trim_soft_items(normalized)
+        kept_items = self._trim_soft_items(normalized)
         if items and isinstance(items[0], SoftContextItem):
-            return kept
-        kept_by_id = {item.item_id for item in kept}
+            result: list[str | SoftContextItem] = []
+            result.extend(kept_items)
+            return result
+        kept_by_id = {item.item_id for item in kept_items}
         return [
             original
             for index, original in enumerate(items)

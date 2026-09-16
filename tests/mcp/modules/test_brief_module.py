@@ -1,6 +1,9 @@
 """RED: BriefModule tests."""
 from unittest.mock import MagicMock, patch
 
+from chips.compiler.file_selection import FileSelection, FileSelectionOrigin, SelectedFile
+from chips.harvester.repository_scope import RepositoryScope
+
 
 def _make_module():
     from chips.mcp.modules.brief import BriefModule
@@ -16,8 +19,63 @@ def test_brief_module_name():
     assert _make_module().name == "brief"
 
 
+def test_file_selection_wire_is_lossless_and_json_safe():
+    from uuid import UUID
+
+    from chips.mcp.modules.brief import file_selection_to_wire
+
+    wire = file_selection_to_wire(
+        FileSelection(
+            origin=FileSelectionOrigin.INFERRED,
+            repository_id=UUID("81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa"),
+            candidate_limit=30,
+            items=(SelectedFile(path="src/auth.py", source_commit_ids=("sha-auth",)),),
+        )
+    )
+
+    assert wire == {
+        "origin": "inferred",
+        "repository_id": "81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa",
+        "candidate_limit": 30,
+        "items": [{"path": "src/auth.py", "source_commit_ids": ["sha-auth"]}],
+        "rejected_candidate_count": 0,
+    }
+
+
+def test_brief_module_threads_repository_scope_to_builder():
+    scope = RepositoryScope.from_values(
+        repository_id="81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa",
+        tenant_id=None,
+    )
+    module = _make_module()
+    module._repository_scope = scope
+    fake_brief = MagicMock()
+    fake_brief.brief_id = MagicMock()
+    fake_brief.task = "inspect"
+    fake_brief.task_kind = "inspection"
+    fake_brief.scope = None
+    fake_brief.tenant_id = None
+    fake_brief.generated_at = MagicMock(isoformat=lambda: "2026-09-14T00:00:00+00:00")
+    fake_brief.latency_ms = 0
+    fake_brief.hard_constraints = []
+    fake_brief.compressed_context = ""
+    fake_brief.schema_version = 1
+    fake_brief.data_sources = {}
+    fake_brief.ranked_signals = []
+    fake_brief.retrieved.memories = []
+    fake_brief.forbidden_edits = []
+    fake_brief.allowed_edits = []
+    fake_brief.file_selection = FileSelection(FileSelectionOrigin.UNAVAILABLE, None, None, ())
+    fake_brief.evidence_bundle = None
+
+    with patch("chips.mcp.modules.brief.BriefBuilder") as builder_cls:
+        builder_cls.return_value.build_and_log.return_value = fake_brief
+        module.get_context_brief("inspect")
+
+    assert builder_cls.call_args.kwargs["repository_scope"] == scope
+
+
 def test_get_context_brief_builds_and_returns_dict():
-    from chips.mcp.modules.brief import BriefModule
     from unittest.mock import MagicMock
     import uuid
     from datetime import datetime, timezone
@@ -53,7 +111,6 @@ def test_get_context_brief_builds_and_returns_dict():
 
 
 def test_get_context_brief_passes_task_and_scope_to_builder():
-    from chips.mcp.modules.brief import BriefModule
     import uuid
     from datetime import datetime, timezone
 
@@ -127,7 +184,10 @@ def test_get_context_brief_serializes_data_sources_to_dict():
     fake_brief.data_sources = {
         "runtime": SourceStatus(status="not_configured"),
         "workflow": SourceStatus(status="error", detail="refused"),
-        "file_signals": SourceStatus(status="available"),
+        "file_signals": SourceStatus(
+            status="not_provided",
+            detail="no caller-supplied files or inferred candidates",
+        ),
     }
 
     with patch("chips.mcp.modules.brief.BriefBuilder") as mock_builder_cls:
@@ -139,7 +199,11 @@ def test_get_context_brief_serializes_data_sources_to_dict():
     assert "data_sources" in result
     assert result["data_sources"]["runtime"] == {"status": "not_configured", "detail": "", "checked_at": None}
     assert result["data_sources"]["workflow"] == {"status": "error", "detail": "refused", "checked_at": None}
-    assert result["data_sources"]["file_signals"] == {"status": "available", "detail": "", "checked_at": None}
+    assert result["data_sources"]["file_signals"] == {
+        "status": "not_provided",
+        "detail": "no caller-supplied files or inferred candidates",
+        "checked_at": None,
+    }
 
 
 def test_get_context_brief_serializes_evidence_bundle_with_fragility_finding():

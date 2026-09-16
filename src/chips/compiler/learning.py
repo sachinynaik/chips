@@ -5,7 +5,10 @@ import time
 from collections import defaultdict
 
 import psycopg
+from psycopg import sql
 
+from chips.compiler.learning_policy import DEFAULT_LEARNING_POLICY, LearningPolicy
+from chips.compiler.verification import VerificationResult
 from chips.observability.metrics import observe_learning_recompute
 
 
@@ -42,24 +45,36 @@ class BriefLearningService:
                 "ignored_count": 0,
             }
         )
-        outcome_weights = {"accepted": 0.05, "rejected": -0.10, "ignored": 0.0}
-
-        for outcome, retrieved_memories_json, ranked_signals_json in rows:
-            try:
-                retrieved_memories = json.loads(retrieved_memories_json or "[]")
-            except (TypeError, json.JSONDecodeError):
-                retrieved_memories = []
-            try:
-                ranked_signals = json.loads(ranked_signals_json or "[]")
-            except (TypeError, json.JSONDecodeError):
-                ranked_signals = []
+        for row in rows:
+            (
+                verification_payload,
+                retrieved_memories_json,
+                ranked_signals_json,
+                hypothesis_payload_json,
+                learning_policy_payload,
+            ) = self._normalize_learning_row(row)
+            if self._verification_outcome(verification_payload) != "accepted":
+                continue
+            policy = self._learning_policy(learning_policy_payload)
+            retrieved_memories = self._load_json_list(retrieved_memories_json)
+            ranked_signals = self._load_json_list(ranked_signals_json)
+            cited_memory_ids = self._cited_memory_ids_from_payload(
+                hypothesis_payload_json
+            )
+            if cited_memory_ids:
+                retrieved_memories = [
+                    memory
+                    for memory in retrieved_memories
+                    if str(memory.get("id", "")) in cited_memory_ids
+                ]
 
             memory_scores = {
                 str(item.get("item_id")): float(item.get("score") or 0.0)
                 for item in ranked_signals
                 if item.get("item_type") == "memory"
             }
-            outcome_weight = outcome_weights.get(str(outcome), 0.0)
+            outcome_weight = policy.reward_for("accepted")
+            assert outcome_weight is not None
             for memory in retrieved_memories:
                 memory_id = str(memory.get("id", ""))
                 if not memory_id:
@@ -69,7 +84,7 @@ class BriefLearningService:
                 aggregate["adjustment"] = float(aggregate["adjustment"]) + (
                     outcome_weight * score
                 )
-                aggregate[f"{outcome}_count"] = int(aggregate[f"{outcome}_count"]) + 1
+                aggregate["accepted_count"] = int(aggregate["accepted_count"]) + 1
 
         tenant_key = self._tenant_key(tenant_id)
         self._conn.execute(
@@ -100,6 +115,114 @@ class BriefLearningService:
         )
         return len(aggregates)
 
+    @staticmethod
+    def _normalize_learning_row(
+        row: tuple,
+    ) -> tuple[object, object, object, object, object]:
+        if len(row) == 3:
+            outcome, retrieved_memories_json, ranked_signals_json = row
+            return (
+                outcome,
+                retrieved_memories_json,
+                ranked_signals_json,
+                None,
+                None,
+            )
+        if len(row) == 4:
+            (
+                outcome,
+                retrieved_memories_json,
+                ranked_signals_json,
+                hypothesis_payload_json,
+            ) = row
+            return (
+                outcome,
+                retrieved_memories_json,
+                ranked_signals_json,
+                hypothesis_payload_json,
+                None,
+            )
+        (
+            verification_payload,
+            retrieved_memories_json,
+            ranked_signals_json,
+            hypothesis_payload_json,
+            learning_policy_payload,
+        ) = row
+        return (
+            verification_payload,
+            retrieved_memories_json,
+            ranked_signals_json,
+            hypothesis_payload_json,
+            learning_policy_payload,
+        )
+
+    @staticmethod
+    def _verification_outcome(payload: object) -> str:
+        # Legacy tuple rows are retained for unit-level compatibility only;
+        # production queries below return versioned verifier payloads.
+        if isinstance(payload, str):
+            return payload
+        if not isinstance(payload, dict):
+            raise ValueError("stored learning replay reward inputs are malformed")
+        return VerificationResult.from_payload(payload).outcome
+
+    @staticmethod
+    def _learning_policy(payload: object) -> LearningPolicy:
+        if payload is None:
+            return DEFAULT_LEARNING_POLICY
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except json.JSONDecodeError as error:
+                raise ValueError("stored learning replay policy is malformed") from error
+        if not isinstance(payload, dict):
+            raise ValueError("stored learning replay policy is malformed")
+        version = payload.get("version")
+        weights = payload.get("outcome_weights")
+        if not isinstance(version, str) or not isinstance(weights, dict):
+            raise ValueError("stored learning replay policy is malformed")
+        return LearningPolicy(version=version, outcome_weights=weights)
+
+    @staticmethod
+    def _load_json_list(value: object) -> list:
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return value
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+            except json.JSONDecodeError:
+                return []
+            return parsed if isinstance(parsed, list) else []
+        return []
+
+    @staticmethod
+    def _cited_memory_ids_from_payload(hypothesis_payload_json: object) -> set[str]:
+        if not hypothesis_payload_json:
+            return set()
+        if isinstance(hypothesis_payload_json, dict):
+            hypothesis_payload = hypothesis_payload_json
+        elif isinstance(hypothesis_payload_json, str):
+            try:
+                hypothesis_payload = json.loads(hypothesis_payload_json)
+            except json.JSONDecodeError:
+                return set()
+        else:
+            return set()
+        cited_evidence = hypothesis_payload.get("cited_evidence")
+        if not isinstance(cited_evidence, list):
+            return set()
+        memory_ids = set()
+        for evidence_id in cited_evidence:
+            if not isinstance(evidence_id, str) or not evidence_id.startswith("mem:"):
+                continue
+            memory_id = evidence_id.removeprefix("mem:")
+            if memory_id:
+                memory_ids.add(memory_id)
+        return memory_ids
+
     def load_adjustments(self, tenant_id: str | None = None) -> dict[str, float]:
         tenant_key = self._tenant_key(tenant_id)
         rows = self._conn.execute(
@@ -115,13 +238,24 @@ class BriefLearningService:
     def _fetch_learning_rows(self, tenant_id: str | None = None) -> list[tuple]:
         from chips.tenant import build_tenant_scope
 
-        scoped = build_tenant_scope(["1 = 1"], [], tenant_id, column="b.tenant_id")
+        scoped = build_tenant_scope(
+            ["e.status = 'ready'"],
+            [],
+            tenant_id,
+            column="e.tenant_id",
+        )
+        conditions = [sql.SQL("e.status = 'ready'")]
+        if tenant_id is not None:
+            conditions.append(sql.SQL("e.tenant_id = %s"))
+        query = sql.SQL(
+            """
+            SELECT e.reward_inputs, e.retrieved_memories, e.ranked_signals,
+                   e.hypothesis_payload, e.learning_policy
+            FROM cortex_learning_replay_events e
+            WHERE {}
+            """
+        ).format(sql.SQL(" AND ").join(conditions))
         return self._conn.execute(
-            f"""
-            SELECT o.outcome, b.retrieved_memories, b.ranked_signals
-            FROM cortex_briefs b
-            JOIN cortex_brief_outcomes o ON o.brief_id = b.brief_id
-            WHERE {' AND '.join(scoped.conditions)}
-            """,
+            query,
             tuple(scoped.params),
         ).fetchall()

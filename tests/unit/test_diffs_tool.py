@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
+from psycopg import sql
+
 from chips.mcp.tools.diffs import get_diffs_for_scope
 
 
@@ -176,6 +178,24 @@ def test_limit_is_passed_to_query():
     assert 7 in params
 
 
+def test_commit_query_is_composed_sql_with_scope_and_tenant_params():
+    conn = _conn_returning([])
+    get_diffs_for_scope(conn, scope="payments", limit=7, tenant_id=_TENANT)
+
+    query, params = conn.execute.call_args_list[0][0]
+    assert isinstance(query, sql.Composed)
+    assert params == ("%payments%", _TENANT, 7)
+
+
+def test_cochange_query_is_composed_sql_with_tenant_params():
+    conn = _conn_returning([_COMMIT_ROW], cochange_rows=[])
+    get_diffs_for_scope(conn, tenant_id=_TENANT)
+
+    query, params = conn.execute.call_args_list[1][0]
+    assert isinstance(query, sql.Composed)
+    assert params == (["src/auth/service.py"], ["src/auth/service.py"], _TENANT)
+
+
 # ---------------------------------------------------------------------------
 # Multiple commits
 # ---------------------------------------------------------------------------
@@ -204,7 +224,7 @@ def test_tenant_id_included_in_commits_sql_when_given():
     conn = _conn_returning([])
     get_diffs_for_scope(conn, tenant_id=_TENANT)
     sql, params = conn.execute.call_args_list[0][0]
-    assert "tenant_id" in sql
+    assert "tenant_id" in str(sql)
     assert _TENANT in params
 
 
@@ -212,4 +232,4 @@ def test_tenant_id_omitted_from_commits_sql_when_none():
     conn = _conn_returning([])
     get_diffs_for_scope(conn, tenant_id=None)
     sql, _ = conn.execute.call_args_list[0][0]
-    assert "tenant_id" not in sql
+    assert "tenant_id" not in str(sql)

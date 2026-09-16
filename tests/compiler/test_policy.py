@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+import os
 import textwrap
+import tempfile
 
-import pytest
-
-from chips.compiler.policy import Policy, PolicyLoader
+from chips.compiler.policy import PolicyLoader
 
 
 # ---------------------------------------------------------------------------
@@ -136,7 +136,6 @@ def test_missing_required_defaults_to_empty():
 
 
 def test_from_file_loads_yaml():
-    import tempfile, os
     with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
         f.write(textwrap.dedent("""
             version: 1

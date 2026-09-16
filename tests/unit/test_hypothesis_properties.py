@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from hypothesis import given
+from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from chips.compiler.evidence import finding_content_hash
@@ -26,6 +26,8 @@ def _bundle() -> EvidenceBundle:
         max_size=12,
     )
 )
+# This finite sampled-ID strategy can exceed Hypothesis' host scheduling budget.
+@settings(suppress_health_check=[HealthCheck.too_slow])
 def test_coverage_counts_unique_valid_ids_only(cited_ids: list[str]):
     bundle = _bundle()
     hypothesis = Hypothesis(

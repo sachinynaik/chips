@@ -1,5 +1,5 @@
 from __future__ import annotations
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 from chips.harvester.enrichment.pipeline import EnrichmentPipeline
 from chips.harvester.enrichment.git_diff import GitDiffFetcher
 from chips.harvester.enrichment.complexity import LizardAnalyzer
@@ -351,3 +351,53 @@ def test_pipeline_records_semble_graphify_scope_and_cochange_status():
     assert result.analyzer_status["graphify"] == "not_installed"
     assert result.analyzer_status["scope_memories"] == "ok"
     assert result.analyzer_status["cochange"] == "failed"
+
+
+def test_pipeline_records_git_diff_and_code_embed_status():
+    from chips.harvester.enrichment.code_embed import CodeEmbedder
+    from chips.harvester.enrichment.git_diff import GitDiffFetcher
+
+    git_diff = MagicMock(spec=GitDiffFetcher)
+    git_diff.fetch.return_value = ("diff content", ["def create_auth_token"])
+    git_diff.last_status = "failed"
+    code_embedder = MagicMock(spec=CodeEmbedder)
+    code_embedder.find_similar_commits.return_value = []
+    code_embedder.last_status = "failed"
+
+    conn = MagicMock()
+    count_cursor = MagicMock()
+    count_cursor.fetchone.return_value = (0,)
+    recent_cursor = MagicMock()
+    recent_cursor.fetchall.return_value = []
+    conn.execute.side_effect = [count_cursor, recent_cursor]
+
+    pipeline = _pipeline(conn_factory=lambda: conn)
+    pipeline._git_diff = git_diff
+    pipeline._code_embedder = code_embedder
+
+    result = pipeline.enrich(_commit(), "auth")
+
+    assert result.analyzer_status["git_diff"] == "failed"
+    assert result.analyzer_status["code_embed"] == "failed"
+
+
+def test_pipeline_records_refactoring_and_defect_status():
+    conn = MagicMock()
+    count_cursor = MagicMock()
+    count_cursor.fetchone.return_value = (0,)
+    recent_cursor = MagicMock()
+    recent_cursor.fetchall.return_value = []
+    conn.execute.side_effect = [count_cursor, recent_cursor]
+
+    pipeline = _pipeline(conn_factory=lambda: conn)
+
+    result = pipeline.enrich(_commit(), "auth")
+
+    assert result.analyzer_status["refactoring"] == "not_installed"
+    assert result.analyzer_status["defect"] == "ok"
+
+
+def test_pipeline_records_skipped_defect_status_without_db_context():
+    result = _pipeline(conn_factory=None).enrich(_commit(), "auth")
+
+    assert result.analyzer_status["defect"] == "skipped"

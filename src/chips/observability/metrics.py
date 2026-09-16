@@ -20,6 +20,9 @@ except ImportError:  # pragma: no cover
     _METRICS_AVAILABLE = False
 
 if _METRICS_AVAILABLE:
+    assert CollectorRegistry is not None
+    assert Counter is not None
+    assert Histogram is not None
     REGISTRY = CollectorRegistry(auto_describe=True)
     _BRIEF_BUILD_TOTAL = Counter(
         "chips_brief_build_total",
@@ -79,6 +82,8 @@ else:  # pragma: no cover
 def observe_brief_build(*, status: str, latency_ms: int | None = None) -> None:
     if not _METRICS_AVAILABLE:
         return
+    assert _BRIEF_BUILD_TOTAL is not None
+    assert _BRIEF_BUILD_LATENCY_SECONDS is not None
     _BRIEF_BUILD_TOTAL.labels(status=status).inc()
     if latency_ms is not None and status == "success":
         _BRIEF_BUILD_LATENCY_SECONDS.observe(max(latency_ms, 0) / 1000.0)
@@ -89,6 +94,8 @@ def observe_feedback_submission(
 ) -> None:
     if not _METRICS_AVAILABLE:
         return
+    assert _FEEDBACK_TOTAL is not None
+    assert _FEEDBACK_LATENCY_SECONDS is not None
     _FEEDBACK_TOTAL.labels(
         outcome=outcome, deduplicated=str(deduplicated).lower()
     ).inc()
@@ -98,6 +105,8 @@ def observe_feedback_submission(
 def observe_learning_recompute(*, status: str, duration_s: float) -> None:
     if not _METRICS_AVAILABLE:
         return
+    assert _LEARNING_RECOMPUTE_TOTAL is not None
+    assert _LEARNING_RECOMPUTE_SECONDS is not None
     _LEARNING_RECOMPUTE_TOTAL.labels(status=status).inc()
     _LEARNING_RECOMPUTE_SECONDS.observe(max(duration_s, 0.0))
 
@@ -105,22 +114,27 @@ def observe_learning_recompute(*, status: str, duration_s: float) -> None:
 def observe_governor_decision(*, triggered: bool) -> None:
     if not _METRICS_AVAILABLE:
         return
+    assert _GOVERNOR_DECISION_TOTAL is not None
     _GOVERNOR_DECISION_TOTAL.labels(triggered=str(triggered).lower()).inc()
 
 
 def observe_rerank(*, status: str) -> None:
     if not _METRICS_AVAILABLE:
         return
+    assert _RERANK_TOTAL is not None
     _RERANK_TOTAL.labels(status=status).inc()
 
 
 def observe_structural_retrieval(*, status: str) -> None:
     if not _METRICS_AVAILABLE:
         return
+    assert _STRUCTURAL_TOTAL is not None
     _STRUCTURAL_TOTAL.labels(status=status).inc()
 
 
 def render_latest_metrics() -> str:
     if not _METRICS_AVAILABLE:
         return ""
+    assert generate_latest is not None
+    assert REGISTRY is not None
     return generate_latest(REGISTRY).decode("utf-8")

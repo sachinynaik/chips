@@ -69,6 +69,25 @@ def test_commits_since_respects_limit(local_repo_dir):
     assert len(commits) == 3
 
 
+def test_commits_between_uses_an_explicit_bounded_git_range(local_repo_dir):
+    repo = _make_repo(local_repo_dir)
+    (local_repo_dir / "first.py").write_text("1\n")
+    repo.index.add(["first.py"])
+    first = repo.index.commit("first commit")
+    (local_repo_dir / "second.py").write_text("2\n")
+    repo.index.add(["second.py"])
+    second = repo.index.commit("second commit")
+
+    commits = GitReader(str(local_repo_dir)).commits_between(
+        start_exclusive_sha=first.hexsha,
+        end_inclusive_sha=second.hexsha,
+        limit=10,
+    )
+
+    assert [commit.sha for commit in commits] == [second.hexsha]
+    assert commits[0].message == "second commit"
+
+
 GIT_LOG_SAMPLE = """\
 abc123|Alice|2026-05-10T12:00:00+00:00|Fix checkout precondition
 ---

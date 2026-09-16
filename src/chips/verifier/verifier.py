@@ -1,19 +1,18 @@
-"""Phase-3 verifier — STEP 1 skeleton (shadow-only, no rule yet).
+"""Shadow-only deterministic durability verifier.
 
-Pure plumbing: labels every decision-log row with a NULL ``verifier_outcome``
-as ``{"status": "unknown", "reason": "verifier_skeleton_no_rule"}``. Commits to
-ZERO product decisions — the durability/outcome rule is a later step. Nothing
-downstream consumes these labels; do not wire this into reward/composite_reward.
-
-Deterministic, replayable, idempotent, no LLM/network/randomness: run_once
-always processes rows in (created_at ASC, id ASC) order and a second run_once
-labels 0 rows once all NULLs are filled.
-
-Design: docs/design_docs/phase3_verifier_design.md.
+Labels previously unlabelled decision-log rows from durable brief file history:
+an adverse event within the configured window is ``bad``, an event-free mature
+window is ``good``, and incomplete evidence remains ``unknown``. The result is
+replayable and idempotent, but is intentionally not a Program 2
+``VerificationResult`` and must not feed reward or enforcement decisions.
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+from typing import Callable
+
 import psycopg
+from psycopg import sql
 
 from chips.compiler.decision_log_repository import (
     _SELECT_COLS,
@@ -21,14 +20,21 @@ from chips.compiler.decision_log_repository import (
 )
 from chips.compiler.models import DecisionLogEntry
 from chips.tenant import build_tenant_scope
-
-_UNKNOWN_OUTCOME = {"status": "unknown", "reason": "verifier_skeleton_no_rule"}
-
+from chips.verifier.adverse_events import adverse_events_for_files
+from chips.verifier.durability import DEFAULT_WINDOW_DAYS, durability_label
 
 class Verifier:
-    def __init__(self, conn: psycopg.Connection) -> None:
+    def __init__(
+        self,
+        conn: psycopg.Connection,
+        *,
+        window_days: int = DEFAULT_WINDOW_DAYS,
+        now_fn: Callable[[], datetime] | None = None,
+    ) -> None:
         self._conn = conn
         self._repo = DecisionLogRepository(conn)
+        self._window_days = window_days
+        self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
 
     def run_once(self, tenant_id: str | None = None) -> int:
         """Label every decision-log row with a NULL verifier_outcome.
@@ -46,14 +52,76 @@ class Verifier:
 
     def _unlabeled(self, tenant_id: str | None = None) -> list[DecisionLogEntry]:
         scoped = build_tenant_scope(["verifier_outcome IS NULL"], [], tenant_id)
-        rows = self._conn.execute(  # type: ignore[arg-type]
-            f"SELECT {_SELECT_COLS} FROM cortex_decision_log "
-            f"WHERE {' AND '.join(scoped.conditions)} "
-            f"ORDER BY created_at ASC, id ASC",
+        conditions = [sql.SQL("verifier_outcome IS NULL")]
+        if tenant_id is not None:
+            conditions.append(sql.SQL("tenant_id = %s"))
+        query = sql.SQL(
+            "SELECT {} FROM cortex_decision_log WHERE {} "
+            "ORDER BY created_at ASC, id ASC"
+        ).format(sql.SQL(_SELECT_COLS), sql.SQL(" AND ").join(conditions))
+        rows = self._conn.execute(
+            query,
             tuple(scoped.params),
         ).fetchall()
         return [DecisionLogRepository._row_to_entry(r) for r in rows]
 
     def _label(self, entry: DecisionLogEntry) -> dict:
-        """STEP 1: no rule yet. Always returns the fixed 'unknown' label."""
-        return dict(_UNKNOWN_OUTCOME)
+        """STEP 2: durability shadow rule over stored brief outcome files.
+
+        If the brief has edited files recorded, label via the deterministic
+        durability rule. If the brief row is missing, keep the Foundation-safe
+        unknown label rather than minting a false good/bad outcome.
+        """
+        brief = self._brief_context(entry)
+        if brief is None:
+            return {"status": "unknown", "reason": "brief_not_found"}
+
+        brief_time, edited_files = brief
+        if brief_time is None:
+            return {"status": "unknown", "reason": "invalid_brief_timestamp"}
+        if edited_files is None:
+            return {"status": "unknown", "reason": "invalid_outcome_files"}
+        if not edited_files:
+            return {"status": "unknown", "reason": "no_outcome_files"}
+
+        adverse_events = adverse_events_for_files(
+            self._conn,
+            edited_files,
+            after=brief_time,
+            before=brief_time + timedelta(days=self._window_days),
+            tenant_id=entry.tenant_id,
+        )
+        return durability_label(
+            edited_files=edited_files,
+            brief_time=brief_time,
+            adverse_events=adverse_events,
+            now=self._now_fn(),
+            window_days=self._window_days,
+        )
+
+    def _brief_context(
+        self, entry: DecisionLogEntry
+    ) -> tuple[datetime | None, list[str] | None] | None:
+        row = self._conn.execute(  # type: ignore[arg-type]
+            "SELECT generated_at, agent_edited_files FROM cortex_briefs "
+            "WHERE brief_id = %s",
+            (str(entry.brief_id),),
+        ).fetchone()
+        if row is None:
+            return None
+        raw_generated_at = row[0]
+        if (
+            not isinstance(raw_generated_at, datetime)
+            or raw_generated_at.tzinfo is None
+            or raw_generated_at.utcoffset() is None
+        ):
+            return None, []
+        raw_edited_files = row[1]
+        if raw_edited_files is None:
+            return raw_generated_at, []
+        if not isinstance(raw_edited_files, list) or any(
+            not isinstance(file_path, str) or not file_path
+            for file_path in raw_edited_files
+        ):
+            return raw_generated_at, None
+        return raw_generated_at, list(raw_edited_files)

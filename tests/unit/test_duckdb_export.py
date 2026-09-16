@@ -5,9 +5,9 @@ from uuid import uuid4
 
 import pytest
 
-duckdb = pytest.importorskip("duckdb")
-
 from chips.analytics.duckdb_export import export_brief_history
+
+duckdb = pytest.importorskip("duckdb")
 
 
 def test_export_brief_history_writes_rows(tmp_path):

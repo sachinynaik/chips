@@ -7,11 +7,18 @@ that makes the cortex_decision_log a *live* foundation rather than a dead schema
 from __future__ import annotations
 
 from unittest.mock import MagicMock
-from uuid import UUID
 
 import pytest
 
 from chips.compiler.builder import BriefBuilder
+from chips.compiler.decision_log_repository import DecisionLogRepository
+from chips.ops.measure_shadow_gate import measure_shadow_gate_for_tenant
+from chips.verifier.artifact_repository import VerificationArtifactRepository
+from chips.verifier.brief_artifact_repository import BriefVerificationArtifactRepository
+from chips.verifier.shadow_gate_review_repository import (
+    ShadowGateReview,
+    ShadowGateReviewRepository,
+)
 from chips.compiler.policy_version import FEATURE_SCHEMA_VERSION, active_policy_version
 
 _TENANT = "aaaaaaaa-0000-0000-0000-000000000001"
@@ -90,3 +97,136 @@ def test_decision_is_tenant_scoped_to_the_brief(conn):
         (str(brief.brief_id),),
     ).fetchone()
     assert str(row[0]) == _TENANT
+
+
+def test_shadow_verifier_outcome_is_first_write_wins(conn):
+    brief = BriefBuilder(conn, _make_embedder(), _make_compressor()).build_and_log(
+        "fix crash", tenant_id=_TENANT
+    )
+    decision_id = _decision_rows(conn, brief.brief_id)[0][0]
+    repository = DecisionLogRepository(conn)
+    first = {"status": "good", "reason": "matured_without_adverse_event"}
+    conflicting_later_label = {"status": "bad", "reason": "must-not-overwrite"}
+
+    assert repository.set_verifier_outcome(decision_id, first, tenant_id=_TENANT)
+    assert not repository.set_verifier_outcome(
+        decision_id, conflicting_later_label, tenant_id=_TENANT
+    )
+    assert conn.execute(
+        "SELECT verifier_outcome FROM cortex_decision_log WHERE id = %s",
+        (str(decision_id),),
+    ).fetchone()[0] == first
+
+
+def test_shadow_gate_review_requires_labeled_decision_and_persists_evidence(conn):
+    brief = BriefBuilder(conn, _make_embedder(), _make_compressor()).build_and_log(
+        "fix crash", tenant_id=_TENANT
+    )
+    decision_id = _decision_rows(conn, brief.brief_id)[0][0]
+    review = ShadowGateReview(
+        decision_id=decision_id,
+        reviewer="operator-a",
+        reference_outcome="bad",
+        evidence_artifact_ids=("review:incident-42",),
+    )
+    repository = ShadowGateReviewRepository(conn)
+    VerificationArtifactRepository(conn).capture(
+        _TENANT, "review:incident-42", "review", {"incident": "42"}
+    )
+    BriefVerificationArtifactRepository(conn).link(
+        brief_id=brief.brief_id,
+        tenant_id=_TENANT,
+        artifact_ids=("review:incident-42",),
+    )
+
+    with pytest.raises(ValueError, match="missing, unlabelled"):
+        repository.record(review, tenant_id=_TENANT)
+
+    DecisionLogRepository(conn).set_verifier_outcome(
+        decision_id, {"status": "bad"}, tenant_id=_TENANT
+    )
+    VerificationArtifactRepository(conn).capture(
+        _TENANT, "review:unrelated", "review", {"incident": "unrelated"}
+    )
+    with pytest.raises(ValueError, match="unresolved or unrelated"):
+        repository.record(
+            ShadowGateReview(
+                decision_id=decision_id,
+                reviewer="operator-unrelated",
+                reference_outcome="bad",
+                evidence_artifact_ids=("review:unrelated",),
+            ),
+            tenant_id=_TENANT,
+        )
+    review_id = repository.record(review, tenant_id=_TENANT)
+
+    assert conn.execute(
+        """
+        SELECT decision_id, tenant_id, reviewer, reference_outcome, evidence_artifact_ids
+        FROM cortex_shadow_gate_reviews WHERE id = %s
+        """,
+        (str(review_id),),
+    ).fetchone() == (
+        decision_id,
+        _TENANT,
+        "operator-a",
+        "bad",
+        ["review:incident-42"],
+    )
+
+    assert repository.record(review, tenant_id=_TENANT) == review_id
+    assert conn.execute(
+        "SELECT count(*) FROM cortex_shadow_gate_reviews WHERE decision_id = %s AND reviewer = %s",
+        (decision_id, "operator-a"),
+    ).fetchone() == (1,)
+
+    conflicting_review = ShadowGateReview(
+        decision_id=decision_id,
+        reviewer="operator-a",
+        reference_outcome="good",
+        evidence_artifact_ids=("review:incident-42",),
+    )
+    with pytest.raises(ValueError, match="immutable"):
+        repository.record(conflicting_review, tenant_id=_TENANT)
+
+
+def test_shadow_gate_measurement_reads_persisted_human_adjudications(conn, psycopg_url: str):
+    repository = DecisionLogRepository(conn)
+    review_repository = ShadowGateReviewRepository(conn)
+    for verifier_status, reference_status in (("bad", "good"), ("good", "bad")):
+        brief = BriefBuilder(conn, _make_embedder(), _make_compressor()).build_and_log(
+            f"measure {verifier_status} {reference_status}", tenant_id=_TENANT
+        )
+        decision_id = _decision_rows(conn, brief.brief_id)[0][0]
+        assert repository.set_verifier_outcome(
+            decision_id, {"status": verifier_status}, tenant_id=_TENANT
+        )
+        evidence_artifact_id = f"review:{verifier_status}:{reference_status}"
+        VerificationArtifactRepository(conn).capture(
+            _TENANT,
+            evidence_artifact_id,
+            "review",
+            {"reference_outcome": reference_status},
+        )
+        BriefVerificationArtifactRepository(conn).link(
+            brief_id=brief.brief_id,
+            tenant_id=_TENANT,
+            artifact_ids=(evidence_artifact_id,),
+        )
+        review_repository.record(
+            ShadowGateReview(
+                decision_id=decision_id,
+                reviewer=f"operator-{reference_status}",
+                reference_outcome=reference_status,
+                evidence_artifact_ids=(evidence_artifact_id,),
+            ),
+            tenant_id=_TENANT,
+        )
+
+    metrics = measure_shadow_gate_for_tenant(psycopg_url, tenant_id=_TENANT)
+
+    assert metrics.reviewed_decisions == 2
+    assert metrics.false_positives == 1
+    assert metrics.false_negatives == 1
+    assert metrics.false_positive_rate == 1.0
+    assert metrics.false_negative_rate == 1.0

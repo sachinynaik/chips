@@ -59,6 +59,27 @@ class GitReader:
         raw = self._repo.git.log(*args)
         return self._parse_log(raw)
 
+    def commits_between(
+        self,
+        *,
+        start_exclusive_sha: str,
+        end_inclusive_sha: str,
+        limit: int,
+    ) -> list[CommitRecord]:
+        """Read one explicit replay range without following a moving ``HEAD``."""
+        if not start_exclusive_sha.strip() or not end_inclusive_sha.strip():
+            raise ValueError("replay range SHA values must not be empty")
+        if limit < 1:
+            raise ValueError("replay range limit must be at least one")
+        args = [
+            f"--max-count={limit}",
+            f"--format={_LOG_FORMAT}",
+            "--name-only",
+            f"{start_exclusive_sha}..{end_inclusive_sha}",
+        ]
+        raw = self._repo.git.log(*args)
+        return self._parse_log(raw)
+
     def _parse_log(self, raw: str) -> list[CommitRecord]:
         commits: list[CommitRecord] = []
         for block in raw.strip().split(_COMMIT_SEP):

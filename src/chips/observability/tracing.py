@@ -2,18 +2,40 @@ from __future__ import annotations
 
 import os
 from contextlib import contextmanager
-from typing import Iterator
+from importlib import import_module
+from typing import Iterator, Protocol, Sequence, TypeAlias
 
 from chips.observability.openinference import SPAN_KIND_KEY
+
+
+SpanAttribute: TypeAlias = (
+    str
+    | bool
+    | int
+    | float
+    | Sequence[str]
+    | Sequence[bool]
+    | Sequence[int]
+    | Sequence[float]
+)
+
+
+class SpanWriter(Protocol):
+    """Minimum span surface exposed to compiler instrumentation callers."""
+
+    def set_attribute(self, key: str, value: SpanAttribute) -> None: ...
 
 try:
     from opentelemetry import trace
     from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
     from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
-    from opentelemetry.instrumentation.psycopg import PsycopgInstrumentor
     from opentelemetry.sdk.resources import Resource
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+    PsycopgInstrumentor = import_module(
+        "opentelemetry.instrumentation.psycopg"
+    ).PsycopgInstrumentor
 
     _OTEL_AVAILABLE = True
 except ImportError:  # pragma: no cover
@@ -50,6 +72,14 @@ def configure_telemetry(service_name: str = "chips-cortex") -> bool:
     if not _telemetry_enabled():
         return False
 
+    assert trace is not None
+    assert OTLPSpanExporter is not None
+    assert HTTPXClientInstrumentor is not None
+    assert PsycopgInstrumentor is not None
+    assert Resource is not None
+    assert TracerProvider is not None
+    assert BatchSpanProcessor is not None
+
     if not _CONFIGURED:
         provider = trace.get_tracer_provider()
         if provider.__class__.__name__ == "ProxyTracerProvider":
@@ -83,13 +113,14 @@ def _get_tracer():
     Isolated as a seam so tests can inject an in-memory provider without
     fighting OpenTelemetry's process-global set-once guard.
     """
+    assert trace is not None
     return trace.get_tracer("chips")
 
 
 @contextmanager
 def start_span(
-    name: str, kind: str | None = None, **attributes: object
-) -> Iterator[object | None]:
+    name: str, kind: str | None = None, **attributes: SpanAttribute | None
+) -> Iterator[SpanWriter | None]:
     if not _telemetry_enabled():
         yield None
         return

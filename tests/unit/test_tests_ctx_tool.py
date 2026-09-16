@@ -4,6 +4,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 from unittest.mock import patch
 
+from chips.harvester.storage import HarvesterTestContextStore
 from chips.mcp.tools.tests_ctx import get_test_context
 
 
@@ -232,7 +233,7 @@ def test_tenant_id_included_in_file_sql_when_given():
     conn = _conn()
     get_test_context(conn, tenant_id=_TENANT)
     sql, params = conn.execute.call_args_list[0][0]
-    assert "tenant_id" in sql
+    assert "tenant_id" in str(sql)
     assert _TENANT in params
 
 
@@ -240,7 +241,7 @@ def test_tenant_id_included_in_cochange_sql_when_given():
     conn = _conn()
     get_test_context(conn, tenant_id=_TENANT)
     sql, params = conn.execute.call_args_list[1][0]
-    assert "tenant_id" in sql
+    assert "tenant_id" in str(sql)
     assert _TENANT in params
 
 
@@ -263,3 +264,14 @@ def test_get_test_context_uses_store_boundary_when_store_is_provided():
     assert result["cochange_pairs"][0]["frequency"] == 5
     assert store.test_file_calls == [("auth", 5, "tenant-1")]
     assert store.test_cochange_calls == [("auth", 10, "tenant-1")]
+
+
+def test_get_test_context_accepts_read_only_test_context_store():
+    store = _Store()
+
+    assert isinstance(store, HarvesterTestContextStore)
+    assert not hasattr(store, "append_git_commits")
+
+    result = get_test_context(store)
+
+    assert result["status"] == "ok"

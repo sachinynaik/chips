@@ -1,12 +1,25 @@
 from __future__ import annotations
 
+from typing import Any, cast
 from uuid import UUID
 
 import psycopg
 
+from chips.compiler.brief_hypothesis_repository import BriefHypothesisRepository
 from chips.compiler.constraint_candidate_repository import ConstraintCandidateRepository
+from chips.compiler.constraint_repository import ConstraintRepository
 from chips.compiler.hypothesis import rank_hypotheses
 from chips.compiler.models import ConstraintCandidate, EvidenceBundle, EvidenceItem, Hypothesis
+from chips.mcp.tools.review_queue import (
+    classify_candidate_promotion_readiness,
+    prioritize_constraint_candidates,
+    summarize_actionability,
+    summarize_readiness,
+    summarize_queue,
+    summarize_triage,
+    summarize_workflow_budget,
+    utcnow as _utcnow,
+)
 
 
 def _evidence_item_from_wire(payload: dict) -> EvidenceItem:
@@ -87,6 +100,8 @@ def _queued_candidate_to_wire(candidate) -> dict:
         "promoted_constraint_id": str(candidate.promoted_constraint_id) if candidate.promoted_constraint_id else None,
         "created_at": candidate.created_at.isoformat() if candidate.created_at else None,
         "reviewed_at": candidate.reviewed_at.isoformat() if candidate.reviewed_at else None,
+        "source_verifier_outcome": candidate.source_verifier_outcome,
+        "promotion_readiness": classify_candidate_promotion_readiness(candidate),
     }
 
 
@@ -149,6 +164,12 @@ def submit_hypotheses(
         )
 
     queue_repo = ConstraintCandidateRepository(conn) if conn is not None else None
+    if conn is not None:
+        BriefHypothesisRepository(conn).replace_for_brief(
+            brief_id=bundle.bundle_id,
+            tenant_id=tenant_id,
+            ranked_hypotheses=ranked_wire,
+        )
     candidate_rows = []
     for candidate in candidates:
         payload = _constraint_candidate_to_wire(candidate)
@@ -170,15 +191,36 @@ def get_constraint_candidates(
     scope: str | None = None,
     status: str = "pending",
     tenant_id: str | None = None,
+    verifier_status: str | None = None,
 ) -> dict:
-    candidates = ConstraintCandidateRepository(conn).list(
+    candidates = prioritize_constraint_candidates(
+        ConstraintCandidateRepository(conn).list(
         scope=scope,
         status=status,
         tenant_id=tenant_id,
+        verifier_status=verifier_status,
+        )
     )
+    readiness_summary = summarize_readiness(
+        candidates,
+        classifier=classify_candidate_promotion_readiness,
+    )
+    queue_summary = summarize_queue(candidates, now=_utcnow())
+    actionability_summary = summarize_actionability(readiness_summary)
     return {
         "status": "ok",
         "candidates": [_queued_candidate_to_wire(candidate) for candidate in candidates],
+        "queue_summary": queue_summary,
+        "readiness_summary": readiness_summary,
+        "actionability_summary": actionability_summary,
+        "workflow_budget_summary": summarize_workflow_budget(
+            queue_summary=queue_summary,
+            actionability_summary=actionability_summary,
+        ),
+        "triage_summary": summarize_triage(
+            queue_summary=queue_summary,
+            actionability_summary=actionability_summary,
+        ),
     }
 
 
@@ -190,16 +232,93 @@ def review_constraint_candidate(
     promoted_constraint_id: str | None = None,
     tenant_id: str | None = None,
 ) -> dict:
-    reviewed = ConstraintCandidateRepository(conn).review(
-        UUID(candidate_id),
-        resolution=resolution,
-        promoted_constraint_id=UUID(promoted_constraint_id) if promoted_constraint_id else None,
-        tenant_id=tenant_id,
-    )
+    candidate_repo = ConstraintCandidateRepository(conn)
+    candidate_repo_api = cast(Any, candidate_repo)
+    promoted_constraint_uuid = UUID(promoted_constraint_id) if promoted_constraint_id else None
+    created_constraint = False
+    try:
+        candidate = candidate_repo_api.get(UUID(candidate_id), tenant_id=tenant_id)
+        promotion_readiness = (
+            classify_candidate_promotion_readiness(candidate)
+            if candidate is not None
+            else None
+        )
+        if resolution == "promoted" and promotion_readiness == "do_not_promote":
+            return {
+                "status": "blocked",
+                "candidate_id": candidate_id,
+                "reviewed": False,
+                "resolution": resolution,
+                "promoted_constraint_id": None,
+                "created_constraint": False,
+                "promotion_readiness": promotion_readiness,
+                "reason": "promotion_not_ready",
+            }
+        if resolution == "promoted" and promoted_constraint_uuid is not None:
+            if candidate is None or candidate.status != "pending":
+                reviewed = False
+            else:
+                linked_constraint = ConstraintRepository(conn).get_active(
+                    promoted_constraint_uuid, tenant_id=tenant_id, for_update=True
+                )
+                if linked_constraint is None:
+                    raise ValueError(
+                        "promoted_constraint_id must reference an active constraint "
+                        "in the candidate tenant"
+                    )
+                reviewed = candidate_repo_api.review(
+                    UUID(candidate_id),
+                    resolution=resolution,
+                    promoted_constraint_id=promoted_constraint_uuid,
+                    tenant_id=tenant_id,
+                    commit=False,
+                )
+                if reviewed:
+                    conn.commit()
+                else:
+                    conn.rollback()
+        elif resolution == "promoted" and promoted_constraint_uuid is None:
+            if candidate is None or candidate.status != "pending":
+                reviewed = False
+            else:
+                promoted_constraint_uuid, created_constraint = ConstraintRepository(conn).add_with_status(
+                    scope_pattern=candidate.scope or "*",
+                    kind=candidate.proposed_kind,
+                    text=candidate.claim,
+                    reason=candidate.mechanism,
+                    source_kind="constraint_candidate",
+                    source_ref=f"candidate:{candidate.id}",
+                    target=candidate.proposed_target,
+                    tenant_id=candidate.tenant_id,
+                    commit=False,
+                )
+                reviewed = candidate_repo_api.review(
+                    UUID(candidate_id),
+                    resolution=resolution,
+                    promoted_constraint_id=promoted_constraint_uuid,
+                    tenant_id=tenant_id,
+                    commit=False,
+                )
+                if reviewed:
+                    conn.commit()
+                else:
+                    conn.rollback()
+        else:
+            reviewed = candidate_repo_api.review(
+                UUID(candidate_id),
+                resolution=resolution,
+                promoted_constraint_id=promoted_constraint_uuid,
+                tenant_id=tenant_id,
+            )
+    except Exception:
+        conn.rollback()
+        raise
     return {
         "status": "ok" if reviewed else "not_found",
         "candidate_id": candidate_id,
         "reviewed": reviewed,
         "resolution": resolution,
-        "promoted_constraint_id": promoted_constraint_id,
+        "promoted_constraint_id": str(promoted_constraint_uuid) if promoted_constraint_uuid else None,
+        "created_constraint": created_constraint,
+        "promotion_readiness": promotion_readiness,
     }

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import TypedDict
+
 
 _FRAGILITY_INPUT_FIELDS = (
     "churn_score",
@@ -8,11 +10,19 @@ _FRAGILITY_INPUT_FIELDS = (
 )
 
 
+class FragilityInputs(TypedDict):
+    """Completeness provenance for a composed fragility score."""
+
+    complete: bool
+    present: list[str]
+    missing: list[str]
+
+
 def fragility_inputs(
     churn_score: float | None,
     cochange_entropy: float | None,
     defect_history_count: int | None,
-) -> dict[str, object]:
+) -> FragilityInputs:
     values = {
         "churn_score": churn_score,
         "cochange_entropy": cochange_entropy,

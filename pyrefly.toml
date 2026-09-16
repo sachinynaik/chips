@@ -2,6 +2,7 @@ project-includes = [
     "src",
 ]
 python-version = "3.13.0"
+python-interpreter-path = "C:/Python313/python.exe"
 
 # Optional enrichment deps — all guarded by try/except ImportError
 ignore-missing-imports = ["lizard", "griffe", "vulture"]

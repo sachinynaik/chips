@@ -4,6 +4,7 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 from chips.compiler.models import ContextBrief, RetrievedItems, SourceStatus
+from chips.compiler.file_selection import FileSelection, FileSelectionOrigin, SelectedFile
 
 
 _TENANT = "aaaaaaaa-0000-0000-0000-000000000001"
@@ -31,6 +32,12 @@ def _fake_brief(task: str, tenant_id: str | None = None) -> ContextBrief:
                 status="not_configured", detail="no files provided to build()"
             ),
         },
+        file_selection=FileSelection(
+            origin=FileSelectionOrigin.INFERRED,
+            repository_id=uuid.UUID("81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa"),
+            candidate_limit=30,
+            items=(SelectedFile(path="src/auth.py", source_commit_ids=("sha-auth",)),),
+        ),
     )
 
 
@@ -56,6 +63,13 @@ def test_get_context_brief_returns_dict_with_expected_keys():
     assert result["compressed_context"] == "context summary"
     assert "brief_id" in result
     assert "latency_ms" in result
+    assert result["file_selection"] == {
+        "origin": "inferred",
+        "repository_id": "81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa",
+        "candidate_limit": 30,
+        "items": [{"path": "src/auth.py", "source_commit_ids": ["sha-auth"]}],
+        "rejected_candidate_count": 0,
+    }
 
 
 def test_get_context_brief_passes_scope_to_builder():
@@ -72,6 +86,25 @@ def test_get_context_brief_passes_scope_to_builder():
 
     mock_cls.return_value.build_and_log.assert_called_once_with(
         "add feature", scope="payments", files=None, tenant_id=None
+    )
+
+
+def test_get_context_brief_threads_configured_repository_scope(monkeypatch):
+    monkeypatch.setenv("CHIPS_REPOSITORY_ID", "81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa")
+    brief = _fake_brief("inspect")
+
+    with (
+        patch("chips.mcp.server._get_embedder", return_value=MagicMock()),
+        patch("chips.mcp.server._get_conn", return_value=MagicMock()),
+        patch("chips.mcp.server.BriefBuilder") as builder_cls,
+    ):
+        builder_cls.return_value.build_and_log.return_value = brief
+        from chips.mcp.server import get_context_brief
+
+        get_context_brief(task="inspect")
+
+    assert str(builder_cls.call_args.kwargs["repository_scope"].repository_id) == (
+        "81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa"
     )
 
 

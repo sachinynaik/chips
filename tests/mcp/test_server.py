@@ -18,6 +18,7 @@ def test_server_exposes_health_and_feedback_tools():
         "get_context_brief",
         "submit_brief_feedback",
         "get_source_health",
+        "get_harvester_health",
         "get_diffs",
         "get_runtime_context",
         "get_workflow_state",
@@ -27,11 +28,34 @@ def test_server_exposes_health_and_feedback_tools():
         "get_constraints",
         "add_constraint",
         "retire_constraint",
+        "supersede_constraint",
+        "get_retire_suggestions",
+        "review_retire_suggestion",
         "submit_hypotheses",
         "get_constraint_candidates",
         "review_constraint_candidate",
     }
     assert expected.issubset(registered)
+
+
+def test_supersede_constraint_server_delegates_to_tool():
+    from chips.mcp import server
+
+    predecessor_id = "11111111-1111-1111-1111-111111111111"
+    replacement_id = "22222222-2222-2222-2222-222222222222"
+    with patch(
+        "chips.mcp.server._supersede_constraint",
+        return_value={"status": "ok", "supersession_id": "33333333-3333-3333-3333-333333333333"},
+    ) as fn, patch("chips.mcp.server._get_conn", return_value=MagicMock()):
+        result = server.supersede_constraint(
+            superseded_constraint_id=predecessor_id,
+            replacement_constraint_id=replacement_id,
+            source_ref="review:123",
+            tenant_id="tenant-x",
+        )
+
+    assert result["status"] == "ok"
+    fn.assert_called_once()
 
 
 def test_submit_hypotheses_server_delegates_to_tool():
@@ -51,6 +75,20 @@ def test_submit_hypotheses_server_delegates_to_tool():
     fn.assert_called_once()
 
 
+def test_get_harvester_health_server_delegates_to_tool():
+    payload = {"generated_at": "2026-08-09T12:00:00+00:00", "harvester": {"status": "live"}}
+    with (
+        patch("chips.mcp.server._get_harvester_health", return_value=payload) as fn,
+        patch("chips.mcp.server._get_conn", return_value=MagicMock()),
+    ):
+        from chips.mcp.server import get_harvester_health
+
+        result = get_harvester_health()
+
+    assert result == payload
+    fn.assert_called_once()
+
+
 def test_get_constraint_candidates_server_delegates_to_tool():
     payload = {"status": "ok", "candidates": []}
     with (
@@ -65,6 +103,30 @@ def test_get_constraint_candidates_server_delegates_to_tool():
     fn.assert_called_once()
 
 
+def test_get_constraint_candidates_server_forwards_verifier_status():
+    payload = {"status": "ok", "candidates": []}
+    with (
+        patch("chips.mcp.server._get_constraint_candidates", return_value=payload) as fn,
+        patch("chips.mcp.server._get_conn", return_value=MagicMock()),
+    ):
+        from chips.mcp.server import get_constraint_candidates
+
+        result = get_constraint_candidates(
+            scope="checkout",
+            tenant_id="t1",
+            verifier_status="good",
+        )
+
+    assert result == payload
+    fn.assert_called_once_with(
+        fn.call_args.args[0],
+        scope="checkout",
+        status="pending",
+        tenant_id="t1",
+        verifier_status="good",
+    )
+
+
 def test_review_constraint_candidate_server_delegates_to_tool():
     payload = {"status": "ok", "reviewed": True}
     cid = str(uuid4())
@@ -77,6 +139,44 @@ def test_review_constraint_candidate_server_delegates_to_tool():
         result = review_constraint_candidate(
             candidate_id=cid,
             resolution="dismissed",
+            tenant_id="t1",
+        )
+
+    assert result == payload
+    fn.assert_called_once()
+
+
+def test_get_retire_suggestions_server_delegates_to_tool():
+    payload = {"status": "ok", "suggestions": []}
+    with (
+        patch("chips.mcp.server._get_retire_suggestions", return_value=payload) as fn,
+        patch("chips.mcp.server._get_conn", return_value=MagicMock()),
+    ):
+        from chips.mcp.server import get_retire_suggestions
+
+        result = get_retire_suggestions(tenant_id="t1", verifier_status="good")
+
+    assert result == payload
+    fn.assert_called_once_with(
+        fn.call_args.args[0],
+        status="pending",
+        tenant_id="t1",
+        verifier_status="good",
+    )
+
+
+def test_review_retire_suggestion_server_delegates_to_tool():
+    payload = {"status": "ok", "reviewed": True}
+    sid = str(uuid4())
+    with (
+        patch("chips.mcp.server._review_retire_suggestion", return_value=payload) as fn,
+        patch("chips.mcp.server._get_conn", return_value=MagicMock()),
+    ):
+        from chips.mcp.server import review_retire_suggestion
+
+        result = review_retire_suggestion(
+            suggestion_id=sid,
+            resolution="retired",
             tenant_id="t1",
         )
 

@@ -1,9 +1,6 @@
 """Tests for structured_findings in search_memory (mocked DB, no Docker)."""
 from __future__ import annotations
-import uuid
 from unittest.mock import MagicMock, patch
-
-import pytest
 
 from chips.memory.models import MemoryRecord, MemoryType
 from chips.mcp.tools.memory import search_memory

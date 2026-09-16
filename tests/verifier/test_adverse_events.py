@@ -1,6 +1,5 @@
 """RED: adverse-events DB adapter over harvested history (step 2b, shadow-only)."""
 from datetime import datetime, timezone
-
 from chips.verifier.adverse_events import adverse_events_for_files
 
 

@@ -1,0 +1,171 @@
+"""Codex CLI adapter for isolated forward-evaluation sessions."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from uuid import uuid4
+
+from chips.compiler.brief_snapshot import context_brief_to_snapshot
+from chips.compiler.models import ContextBrief
+from chips.evaluation.execution import AgentExecution
+from chips.evaluation.forward import ForwardTask, ForwardVerificationEvidence
+from chips.evaluation.forward_execution import (
+    ForwardAgentInput,
+    ForwardArmRequest,
+    ForwardArmSession,
+)
+
+
+def _default_codex_command() -> tuple[str, ...]:
+    """Use the Windows executable shim when subprocess resolves CLI commands."""
+    return ("codex.cmd", "exec") if os.name == "nt" else ("codex", "exec")
+
+
+@dataclass(frozen=True, slots=True)
+class CodexExecConfig:
+    """Stable, per-arm configuration for a noninteractive Codex session."""
+
+    command: tuple[str, ...] = field(default_factory=_default_codex_command)
+    model: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.command or any(not value for value in self.command):
+            raise ValueError("codex command must not be empty")
+        if self.model is not None and not self.model.strip():
+            raise ValueError("codex model must not be blank")
+
+
+@dataclass(frozen=True, slots=True)
+class CodexProcessOutput:
+    """Raw process facts retained until the JSONL stream is interpreted."""
+
+    stdout: str
+    returncode: int
+
+
+CodexProcessRunner = Callable[[list[str], str, Path], CodexProcessOutput]
+ForwardVerifier = Callable[[Path, tuple[str, ...]], ForwardVerificationEvidence]
+
+
+def build_codex_prompt(agent_input: ForwardAgentInput) -> str:
+    """Build the exact arm prompt without leaking treatment context to baseline."""
+    if agent_input.brief is None:
+        return agent_input.task.task_text
+
+    snapshot = context_brief_to_snapshot(agent_input.brief)
+    rendered_brief = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), default=str)
+    return f"{agent_input.task.task_text}\n\n<chips-brief>\n{rendered_brief}\n</chips-brief>"
+
+
+def _usage_value(usage: object, field_name: str) -> int | None:
+    if not isinstance(usage, dict):
+        return None
+    value = usage.get(field_name)
+    return value if isinstance(value, int) and value >= 0 else None
+
+
+def parse_codex_jsonl(
+    output: str,
+    *,
+    elapsed_seconds: float,
+    returncode: int = 0,
+) -> AgentExecution:
+    """Convert Codex JSONL events into measured telemetry without inference."""
+    tool_calls: int | None = None
+    tool_errors: int | None = None
+    completed_turn = False
+    usage: object = None
+
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict):
+            continue
+
+        if event.get("type") == "item.completed":
+            item = event.get("item")
+            if isinstance(item, dict) and item.get("type") in {
+                "command_execution",
+                "function_call",
+            "mcp_tool_call",
+        }:
+                tool_calls = (tool_calls or 0) + 1
+                exit_code = item.get("exit_code")
+                if isinstance(exit_code, int) and exit_code != 0:
+                    tool_errors = (tool_errors or 0) + 1
+        elif event.get("type") == "turn.completed":
+            completed_turn = True
+            usage = event.get("usage")
+
+    return AgentExecution(
+        tool_calls=tool_calls,
+        elapsed_seconds=elapsed_seconds,
+        completed=completed_turn and returncode == 0,
+        input_tokens=_usage_value(usage, "input_tokens"),
+        output_tokens=_usage_value(usage, "output_tokens"),
+        cached_tokens=_usage_value(usage, "cached_input_tokens"),
+        tool_errors=(tool_errors or 0) + 1 if returncode != 0 else tool_errors,
+    )
+
+
+def _run_codex_process(command: list[str], prompt: str, cwd: Path) -> CodexProcessOutput:
+    environment = os.environ.copy()
+    environment.setdefault("G2S2_CLI_PID", str(os.getpid()))
+    completed = subprocess.run(
+        [*command, "-"],
+        check=False,
+        cwd=cwd,
+        input=prompt,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=environment,
+    )
+    return CodexProcessOutput(stdout=completed.stdout, returncode=completed.returncode)
+
+
+def _command_for(config: CodexExecConfig) -> list[str]:
+    command = [*config.command, "--json", "--ephemeral", "--sandbox", "workspace-write"]
+    if config.model is not None:
+        command.extend(("--model", config.model))
+    return command
+
+
+def create_codex_forward_arm_session(
+    request: ForwardArmRequest,
+    *,
+    config: CodexExecConfig,
+    verify: ForwardVerifier,
+    run_process: CodexProcessRunner = _run_codex_process,
+) -> ForwardArmSession:
+    """Create one fresh process-backed session for an already-isolated worktree."""
+    session_id = f"codex:{uuid4()}"
+    evidence_store_id = f"codex-jsonl:{uuid4()}"
+    command = _command_for(config)
+
+    def run(agent_input: ForwardAgentInput) -> AgentExecution:
+        if agent_input.task != request.task or agent_input.worktree != request.worktree:
+            raise ValueError("Codex session input must match its assigned forward arm")
+        started = time.monotonic()
+        output = run_process(command, build_codex_prompt(agent_input), request.worktree)
+        return parse_codex_jsonl(
+            output.stdout,
+            elapsed_seconds=time.monotonic() - started,
+            returncode=output.returncode,
+        )
+
+    return ForwardArmSession(
+        session_id=session_id,
+        evidence_store_id=evidence_store_id,
+        run=run,
+        verify=verify,
+        close=lambda: None,
+    )
