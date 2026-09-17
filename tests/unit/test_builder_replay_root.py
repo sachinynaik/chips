@@ -22,7 +22,10 @@ def test_retrieve_passes_replay_root_to_structural_retrieval(tmp_path):
         patch("chips.compiler.builder.governor_evaluate", return_value=governor),
         patch("chips.compiler.builder.retrieve_file_signals", return_value=[]),
         patch("chips.compiler.builder.retrieve_diffs", return_value=[]),
-        patch("chips.compiler.builder.retrieve_structural", return_value=[]) as structural,
+        patch(
+            "chips.compiler.builder.retrieve_structural",
+            return_value=[{"text": "def get_harvester_health():"}],
+        ) as structural,
     ):
         learning_service.return_value.load_adjustments.return_value = {}
         builder._retrieve(
@@ -185,6 +188,106 @@ def test_triggered_governor_retains_structural_retrieval_for_memory_candidates(t
     file_signals.assert_not_called()
     diffs.assert_not_called()
     assert result.structural_items == structural_items
+
+
+def test_triggered_governor_reenables_secondary_sources_when_task_anchors_are_uncovered(
+    tmp_path,
+):
+    from chips.compiler.task_anchors import TaskAnchorResolution
+
+    builder = object.__new__(BriefBuilder)
+    builder._conn = MagicMock()
+    governor = SimpleNamespace(
+        triggered=True,
+        reason="high-confidence memory",
+        skipped_sources=["diffs", "file_signals"],
+        mean_confidence=0.9,
+        item_count=1,
+    )
+    anchors = TaskAnchorResolution(
+        paths=("src/chips/mcp/tools/health.py",),
+        symbol_names=("get_harvester_health",),
+    )
+
+    with (
+        patch("chips.compiler.builder.BriefLearningService") as learning_service,
+        patch("chips.compiler.builder.retrieve_memories", return_value=[{"id": "memory-1"}]),
+        patch(
+            "chips.compiler.builder.candidate_file_paths_from_memories",
+            return_value=["src/chips/harvester/daemon.py"],
+        ),
+        patch("chips.compiler.builder.resolve_task_anchor_files", return_value=anchors),
+        patch("chips.compiler.builder.governor_evaluate", return_value=governor),
+        patch("chips.compiler.builder.retrieve_file_signals", return_value=[]) as file_signals,
+        patch("chips.compiler.builder.retrieve_diffs", return_value=[]) as diffs,
+        patch("chips.compiler.builder.retrieve_structural", return_value=[]),
+    ):
+        learning_service.return_value.load_adjustments.return_value = {}
+        result = builder._retrieve(
+            [0.1],
+            scope=None,
+            files=None,
+            tenant_id=None,
+            repo_root=tmp_path,
+            task="Expose get_harvester_health replay details.",
+        )
+
+    assert result.governor.triggered is False
+    assert "lack lossless structural coverage" in result.governor.reason
+    file_signals.assert_called_once()
+    diffs.assert_called_once()
+
+
+def test_triggered_governor_augments_structural_retrieval_with_task_anchor_files(tmp_path):
+    from chips.compiler.task_anchors import TaskAnchorResolution
+
+    builder = object.__new__(BriefBuilder)
+    builder._conn = MagicMock()
+    governor = SimpleNamespace(
+        triggered=True,
+        reason="high-confidence memory",
+        skipped_sources=["diffs", "file_signals"],
+        mean_confidence=0.9,
+        item_count=1,
+    )
+    anchors = TaskAnchorResolution(
+        paths=("src/chips/mcp/tools/health.py",),
+        symbol_names=("get_harvester_health",),
+    )
+
+    with (
+        patch("chips.compiler.builder.BriefLearningService") as learning_service,
+        patch("chips.compiler.builder.retrieve_memories", return_value=[{"id": "memory-1"}]),
+        patch(
+            "chips.compiler.builder.candidate_file_paths_from_memories",
+            return_value=["src/chips/harvester/daemon.py"],
+        ),
+        patch("chips.compiler.builder.resolve_task_anchor_files", return_value=anchors),
+        patch("chips.compiler.builder.governor_evaluate", return_value=governor),
+        patch("chips.compiler.builder.retrieve_file_signals") as file_signals,
+        patch("chips.compiler.builder.retrieve_diffs") as diffs,
+        patch(
+            "chips.compiler.builder.retrieve_structural",
+            return_value=[{"text": "def get_harvester_health():"}],
+        ) as structural,
+    ):
+        learning_service.return_value.load_adjustments.return_value = {}
+        builder._retrieve(
+            [0.1],
+            scope=None,
+            files=None,
+            tenant_id=None,
+            repo_root=tmp_path,
+            task="Expose get_harvester_health replay details.",
+        )
+
+    structural.assert_called_once_with(
+        ["src/chips/harvester/daemon.py", "src/chips/mcp/tools/health.py"],
+        anchor_names=["get_harvester_health"],
+        base_path=tmp_path,
+    )
+    file_signals.assert_not_called()
+    diffs.assert_not_called()
 
 
 def test_replay_assembly_disables_live_runtime_and_workflow_probes():

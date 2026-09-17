@@ -45,6 +45,7 @@ from chips.compiler.retrieval import (
     retrieve_related_tests,
 )
 from chips.compiler.structural import retrieve_structural
+from chips.compiler.task_anchors import resolve_task_anchor_files
 from chips.harvester.embedding import TextEmbedder, embedding_space_identity
 from chips.harvester.repository_scope import RepositoryScope
 from chips.mcp.tools.runtime import probe_runtime
@@ -83,6 +84,14 @@ logger = logging.getLogger(__name__)
 # build() calls within the window reuse the last probe result instead of
 # re-probing. See docs/known_limitations.md L6.
 _PROBE_CACHE_TTL_SECONDS = 30.0
+
+
+def _structural_items_cover(items: list[dict], anchors: list[str]) -> bool:
+    """Require every resolved task anchor in lossless structural evidence."""
+    return all(
+        any(anchor in str(item.get("text", "")) for item in items)
+        for anchor in anchors
+    )
 
 
 def _normalized_finding(kind: str, item: dict) -> dict:
@@ -369,7 +378,14 @@ class BriefBuilder:
 
             embedding = self._embed(task)
 
-            retrieval = self._retrieve(embedding, scope, files, tenant_id, repo_root=repo_root)
+            retrieval = self._retrieve(
+                embedding,
+                scope,
+                files,
+                tenant_id,
+                repo_root=repo_root,
+                task=task,
+            )
             memories = retrieval.memories
             file_signals_status = retrieval.file_signals_status
             diffs = retrieval.diffs
@@ -495,6 +511,7 @@ class BriefBuilder:
         files: list[str] | None,
         tenant_id: str | None,
         repo_root: Path | None = None,
+        task: str | None = None,
     ) -> _Retrieval:
         learning = BriefLearningService(self._conn)
         adjustments = learning.load_adjustments(tenant_id=tenant_id)
@@ -513,9 +530,9 @@ class BriefBuilder:
             )
             _apply_learning_adjustments(memories, adjustments)
 
-            # Governor: if memories are already high-confidence, skip secondary sources.
+            # Governor: high-confidence memories may skip secondary sources only when
+            # explicit current-source task anchors are structurally covered.
             governor = governor_evaluate(memories)
-            observe_governor_decision(triggered=governor.triggered)
 
             # A high-level task has no caller-selected paths. Seed candidates from
             # semantically retrieved historical commits, then verify them with raw Git signals.
@@ -541,6 +558,45 @@ class BriefBuilder:
                     candidate_limit=None,
                     items=(),
                 )
+
+            task_anchor_names: list[str] = []
+            if governor.triggered and files is None and repo_root is not None and task:
+                resolution = resolve_task_anchor_files(task, repo_root=repo_root)
+                task_anchor_names = list(resolution.symbol_names)
+                for path in resolution.paths:
+                    if path not in effective_files:
+                        effective_files.append(path)
+
+            # Structural retrieval remains available under a governor shortcut so
+            # current-source anchors can prove the shortcut is safe.
+            structural_items: list[dict] = []
+            if effective_files:
+                try:
+                    structural_kwargs: dict[str, object] = {"base_path": repo_root}
+                    if task_anchor_names:
+                        structural_kwargs["anchor_names"] = task_anchor_names
+                    structural_items = retrieve_structural(effective_files, **structural_kwargs)
+                    observe_structural_retrieval(status="success")
+                except Exception as exc:
+                    logger.warning("structural retrieval failed: %s", exc)
+                    observe_structural_retrieval(status="error")
+            else:
+                observe_structural_retrieval(status="skipped")
+
+            if task_anchor_names and not _structural_items_cover(
+                structural_items, task_anchor_names
+            ):
+                governor = GovernorDecision(
+                    triggered=False,
+                    mean_confidence=governor.mean_confidence,
+                    item_count=governor.item_count,
+                    reason=(
+                        f"{governor.reason}; current-source task anchors lack "
+                        "lossless structural coverage"
+                    ),
+                )
+            observe_governor_decision(triggered=governor.triggered)
+
             if governor.triggered:
                 file_signals = []
                 file_signals_status = SourceStatus(
@@ -591,18 +647,6 @@ class BriefBuilder:
                     )
 
                 diffs = retrieve_diffs(self._conn, scope=scope, tenant_id=tenant_id)
-
-            # Structural retrieval: AST call-graph walk over provided files.
-            structural_items: list[dict] = []
-            if effective_files:
-                try:
-                    structural_items = retrieve_structural(effective_files, base_path=repo_root)
-                    observe_structural_retrieval(status="success")
-                except Exception as exc:
-                    logger.warning("structural retrieval failed: %s", exc)
-                    observe_structural_retrieval(status="error")
-            else:
-                observe_structural_retrieval(status="skipped")
 
             if retrieve_span is not None:
                 retrieve_span.set_attribute(ATTR_RETRIEVER_MEMORY_COUNT, len(memories))
