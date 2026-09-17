@@ -11,6 +11,17 @@ _IDENTIFIER = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 _SOURCE_SUFFIXES = frozenset({".py", ".js", ".mjs", ".cjs", ".ts", ".tsx"})
 _MAX_SOURCE_BYTES = 512 * 1024
 _MAX_PATHS = 12
+_CALLABLE_PREFIXES = (
+    "build_",
+    "create_",
+    "describe_",
+    "get_",
+    "load_",
+    "record_",
+    "resolve_",
+    "retrieve_",
+    "update_",
+)
 
 
 @dataclass(frozen=True)
@@ -25,11 +36,25 @@ def _explicit_identifiers(task: str) -> tuple[str, ...]:
     """Keep only code-shaped terms, in task order, without semantic inference."""
     identifiers: list[str] = []
     for identifier in _IDENTIFIER.findall(task):
-        if "_" not in identifier and not identifier[:1].isupper():
+        if "_" not in identifier and not _is_pascal_identifier(identifier):
             continue
         if identifier not in identifiers:
             identifiers.append(identifier)
     return tuple(identifiers)
+
+
+def _is_pascal_identifier(identifier: str) -> bool:
+    return (
+        identifier[:1].isupper()
+        and any(char.isupper() for char in identifier[1:])
+        and any(char.islower() for char in identifier[1:])
+    )
+
+
+def _identifier_priority(identifier: str) -> int:
+    if _is_pascal_identifier(identifier) or identifier.startswith(_CALLABLE_PREFIXES):
+        return 2
+    return 1
 
 
 def resolve_task_anchor_files(task: str, *, repo_root: Path) -> TaskAnchorResolution:
@@ -57,12 +82,20 @@ def resolve_task_anchor_files(task: str, *, repo_root: Path) -> TaskAnchorResolu
         if matched:
             matches.append((path.relative_to(repo_root).as_posix(), matched))
 
-    matches.sort(key=lambda match: (-len(match[1]), match[0]))
+    matches.sort(
+        key=lambda match: (
+            -sum(_identifier_priority(identifier) > 1 for identifier in match[1]),
+            -sum(_identifier_priority(identifier) for identifier in match[1]),
+            -len(match[1]),
+            match[0],
+        )
+    )
     selected = matches[:_MAX_PATHS]
     resolved_names = tuple(
         identifier
         for identifier in identifiers
-        if any(identifier in matched for _, matched in selected)
+        if _identifier_priority(identifier) > 1
+        and any(identifier in matched for _, matched in selected)
     )
     return TaskAnchorResolution(
         paths=tuple(path for path, _ in selected),
