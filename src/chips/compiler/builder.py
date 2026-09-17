@@ -560,8 +560,11 @@ class BriefBuilder:
                 )
 
             task_anchor_names: list[str] = []
-            if governor.triggered and files is None and repo_root is not None and task:
-                resolution = resolve_task_anchor_files(task, repo_root=repo_root)
+            if governor.triggered and files is None and task:
+                anchor_repo_root = repo_root or Path(
+                    os.environ.get("CHIPS_REPO_ROOT", Path.cwd())
+                )
+                resolution = resolve_task_anchor_files(task, repo_root=anchor_repo_root)
                 task_anchor_names = list(resolution.symbol_names)
                 for path in resolution.paths:
                     if path not in effective_files:

@@ -238,6 +238,46 @@ def test_triggered_governor_reenables_secondary_sources_when_task_anchors_are_un
     diffs.assert_called_once()
 
 
+def test_triggered_governor_uses_current_working_directory_for_task_anchors(
+    tmp_path,
+    monkeypatch,
+):
+    from chips.compiler.task_anchors import TaskAnchorResolution
+
+    monkeypatch.chdir(tmp_path)
+    builder = object.__new__(BriefBuilder)
+    builder._conn = MagicMock()
+    governor = SimpleNamespace(
+        triggered=True,
+        reason="high-confidence memory",
+        skipped_sources=["diffs", "file_signals"],
+        mean_confidence=0.9,
+        item_count=1,
+    )
+    anchors = TaskAnchorResolution(paths=(), symbol_names=())
+
+    with (
+        patch("chips.compiler.builder.BriefLearningService") as learning_service,
+        patch("chips.compiler.builder.retrieve_memories", return_value=[{"id": "memory-1"}]),
+        patch("chips.compiler.builder.candidate_file_paths_from_memories", return_value=[]),
+        patch("chips.compiler.builder.resolve_task_anchor_files", return_value=anchors) as resolve,
+        patch("chips.compiler.builder.governor_evaluate", return_value=governor),
+        patch("chips.compiler.builder.retrieve_structural", return_value=[]),
+    ):
+        learning_service.return_value.load_adjustments.return_value = {}
+        builder._retrieve(
+            [0.1],
+            scope=None,
+            files=None,
+            tenant_id=None,
+            task="Expose get_harvester_health replay details.",
+        )
+
+    resolve.assert_called_once_with(
+        "Expose get_harvester_health replay details.", repo_root=tmp_path
+    )
+
+
 def test_triggered_governor_augments_structural_retrieval_with_task_anchor_files(tmp_path):
     from chips.compiler.task_anchors import TaskAnchorResolution
 
