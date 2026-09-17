@@ -18,6 +18,7 @@ from chips.evaluation.forward_execution import (
     run_counterbalanced_forward_pilot,
 )
 from chips.evaluation.runtime import ForwardTaskEvidence, ReplayRuntimeConfig, provision_forward_task_evidence
+from chips.evaluation.forward_relevance import assert_brief_relevance
 
 
 BaselineFactory = Callable[..., AbstractContextManager[ForwardBaseline]]
@@ -70,6 +71,7 @@ def run_clean_forward_pilot(
         evidence = provision_evidence(task, baseline=baseline, config=runtime_config)
         _validate_evidence_baseline(task, baseline, evidence)
         persisted_brief = prepare_persisted_brief(task, evidence)
+        assert_brief_relevance(task, persisted_brief)
         if pre_dispatch is not None:
             pre_dispatch(task, evidence, persisted_brief)
         pilot = dispatch_pilot(

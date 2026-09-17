@@ -42,6 +42,7 @@ class ForwardTask:
     source_refs: tuple[str, ...]
     requires_property_evidence: bool = False
     requires_mutation_evidence: bool = False
+    brief_relevance_anchors: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -53,6 +54,9 @@ class ForwardTask:
         ):
             _require_nonblank(getattr(self, field_name), field_name=field_name)
         _validate_artifact_ids(self.source_refs, field_name="source_refs", required=True)
+        normalized_anchors = tuple(" ".join(anchor.casefold().split()) for anchor in self.brief_relevance_anchors)
+        if any(not anchor for anchor in normalized_anchors) or len(set(normalized_anchors)) != len(normalized_anchors):
+            raise ValueError("brief_relevance_anchors must contain unique nonblank values")
         if type(self.requires_property_evidence) is not bool:
             raise ValueError("requires_property_evidence must be a bool")
         if type(self.requires_mutation_evidence) is not bool:

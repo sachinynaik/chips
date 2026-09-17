@@ -5,10 +5,11 @@ from typing import Callable
 import psycopg
 from mcp.server.fastmcp import FastMCP
 
+from chips.compiler.agent_brief import context_brief_to_agent_projection
 from chips.compiler.builder import BriefBuilder
 from chips.compiler.compressor import OllamaCompressor
 from chips.compiler.file_selection import FileSelection
-from chips.compiler.models import EvidenceBundle, EvidenceItem
+from chips.compiler.models import ContextBrief, EvidenceBundle, EvidenceItem
 from chips.compiler.policy import PolicyLoader
 from chips.harvester.embedding import TextEmbedder
 from chips.harvester.repository_scope import RepositoryScope
@@ -57,6 +58,17 @@ def file_selection_to_wire(selection: FileSelection) -> dict:
         ],
         "rejected_candidate_count": selection.rejected_candidate_count,
     }
+
+
+def agent_brief_to_wire(brief: ContextBrief) -> dict | None:
+    """Return the canonical bounded agent payload when lossless evidence exists.
+
+    Legacy decoded briefs can lack an EvidenceBundle. They retain the existing
+    MCP fields, but cannot truthfully produce the new citable projection.
+    """
+    if not isinstance(brief, ContextBrief) or brief.evidence_bundle is None:
+        return None
+    return context_brief_to_agent_projection(brief)
 
 
 class BriefModule:
@@ -134,6 +146,7 @@ class BriefModule:
             "allowed_edits": brief.allowed_edits,
             "file_selection": file_selection_to_wire(brief.file_selection),
             "evidence_bundle": evidence_bundle_to_wire(brief.evidence_bundle),
+            "agent_brief": agent_brief_to_wire(brief),
         }
 
     def register(self, app: FastMCP) -> None:

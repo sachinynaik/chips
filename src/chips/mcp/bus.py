@@ -79,6 +79,7 @@ def _get_compressor() -> OllamaCompressor:
     return OllamaCompressor(
         base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
         model=os.getenv("OLLAMA_COMPRESS_MODEL", "qwen2.5-coder:1.5b"),
+        use_llm=os.getenv("CHIPS_ENABLE_LLM_COMPRESSION", "").casefold() in {"1", "true", "yes"},
     )
 
 

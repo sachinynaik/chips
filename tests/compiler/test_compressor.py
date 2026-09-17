@@ -5,8 +5,12 @@ from unittest.mock import MagicMock, patch
 from chips.compiler.compressor import OllamaCompressor
 
 
-def _make_compressor() -> OllamaCompressor:
-    return OllamaCompressor(base_url="http://localhost:11434", model="qwen2.5-coder:1.5b")
+def _make_compressor(*, use_llm: bool = False) -> OllamaCompressor:
+    return OllamaCompressor(
+        base_url="http://localhost:11434",
+        model="qwen2.5-coder:1.5b",
+        use_llm=use_llm,
+    )
 
 
 def _mock_ollama_response(text: str) -> MagicMock:
@@ -29,7 +33,7 @@ def test_compressor_default_timeout_tolerates_cold_model_load():
     with patch.object(httpx.Client, "__init__", spy_init), patch(
         "httpx.Client.post", return_value=_mock_ollama_response("summary")
     ):
-        _make_compressor().compress(hard_constraints=[], soft_items=["ctx"], task="t")
+        _make_compressor(use_llm=True).compress(hard_constraints=[], soft_items=["ctx"], task="t")
     assert captured["timeout"] is not None
     assert float(captured["timeout"]) >= 60
 
@@ -45,7 +49,7 @@ def test_compressor_uses_configured_timeout():
         real_init(self, *args, **kwargs)
 
     compressor = OllamaCompressor(
-        base_url="http://localhost:11434", model="m", timeout=90.0
+        base_url="http://localhost:11434", model="m", timeout=90.0, use_llm=True
     )
     with patch.object(httpx.Client, "__init__", spy_init), patch(
         "httpx.Client.post", return_value=_mock_ollama_response("summary")
@@ -65,11 +69,24 @@ def test_hard_constraints_always_present_in_output():
     assert "Never drop the users table" in result
 
 
-def test_compress_calls_ollama_for_soft_items():
-    compressor = _make_compressor()
+def test_compress_calls_ollama_only_when_explicitly_enabled():
+    compressor = _make_compressor(use_llm=True)
     with patch("httpx.Client.post", return_value=_mock_ollama_response("compressed")) as mock_post:
         compressor.compress(hard_constraints=[], soft_items=["item1", "item2"], task="fix auth")
     mock_post.assert_called_once()
+
+
+def test_compress_is_deterministic_and_never_calls_ollama_by_default():
+    compressor = _make_compressor()
+
+    with patch("httpx.Client.post") as mock_post:
+        result = compressor.compress(
+            hard_constraints=[], soft_items=["first evidence", "second evidence"], task="fix auth"
+        )
+
+    mock_post.assert_not_called()
+    assert "first evidence" in result
+    assert "second evidence" in result
 
 
 def test_compress_no_soft_items_skips_ollama():
@@ -81,7 +98,7 @@ def test_compress_no_soft_items_skips_ollama():
 
 
 def test_compress_graceful_on_ollama_error():
-    compressor = _make_compressor()
+    compressor = _make_compressor(use_llm=True)
     with patch("httpx.Client.post", side_effect=Exception("connection refused")):
         result = compressor.compress(
             hard_constraints=[],
@@ -92,7 +109,7 @@ def test_compress_graceful_on_ollama_error():
 
 
 def test_compress_output_contains_both_sections_when_both_present():
-    compressor = _make_compressor()
+    compressor = _make_compressor(use_llm=True)
     with patch("httpx.Client.post", return_value=_mock_ollama_response("soft summary")):
         result = compressor.compress(
             hard_constraints=["must not fail"],

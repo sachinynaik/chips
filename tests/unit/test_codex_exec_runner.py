@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from chips.compiler.models import ContextBrief, RetrievedItems
+from chips.compiler.models import ContextBrief, EvidenceBundle, EvidenceItem, RetrievedItems
 from chips.evaluation.codex_exec_runner import (
     CodexExecConfig,
     CodexProcessOutput,
@@ -33,8 +33,9 @@ def _task() -> ForwardTask:
 
 
 def _brief() -> ContextBrief:
+    brief_id = uuid4()
     return ContextBrief(
-        brief_id=uuid4(),
+        brief_id=brief_id,
         task="Add a deterministic forward-run adapter.",
         scope="evaluation",
         generated_at=datetime.now(UTC),
@@ -44,6 +45,18 @@ def _brief() -> ContextBrief:
         ranked_signals=[],
         hard_constraints=["MUST NOT: fabricate telemetry"],
         compressed_context="Use the existing forward evaluator.",
+        evidence_bundle=EvidenceBundle(
+            bundle_id=brief_id,
+            evidence=[
+                EvidenceItem(
+                    evidence_id="mem:forward-evaluator",
+                    kind="memory",
+                    label="forward evaluator",
+                    text="The evaluator owns verification.",
+                    weight=0.9,
+                )
+            ],
+        ),
     )
 
 
@@ -55,7 +68,7 @@ def test_build_codex_prompt_keeps_baseline_to_the_normal_task_only() -> None:
     )
 
 
-def test_build_codex_prompt_adds_a_delimited_persisted_brief_only_to_treatment() -> None:
+def test_build_codex_prompt_adds_a_delimited_agent_projection_only_to_treatment() -> None:
     task = _task()
     prompt = build_codex_prompt(ForwardAgentInput(task=task, worktree=Path("worktree"), brief=_brief()))
 
@@ -63,7 +76,11 @@ def test_build_codex_prompt_adds_a_delimited_persisted_brief_only_to_treatment()
     assert "<chips-brief>" in prompt
     assert "</chips-brief>" in prompt
     assert "MUST NOT: fabricate telemetry" in prompt
-    assert "Use the existing forward evaluator." in prompt
+    assert "mem:forward-evaluator" in prompt
+    assert "The evaluator owns verification." in prompt
+    assert "Use the existing forward evaluator." not in prompt
+    assert "compressed_context" not in prompt
+    assert "ranked_signals" not in prompt
 
 
 def test_parse_codex_jsonl_reports_observed_command_and_usage_metrics() -> None:

@@ -110,6 +110,40 @@ def test_get_context_brief_builds_and_returns_dict():
     assert "ranked_signals" in result
 
 
+def test_get_context_brief_uses_the_shared_agent_projection_serializer():
+    fake_brief = MagicMock()
+    fake_brief.brief_id = MagicMock()
+    fake_brief.task = "fix login"
+    fake_brief.task_kind = "bugfix"
+    fake_brief.scope = "auth"
+    fake_brief.tenant_id = None
+    fake_brief.generated_at = MagicMock(isoformat=lambda: "2026-09-17T00:00:00+00:00")
+    fake_brief.latency_ms = 0
+    fake_brief.hard_constraints = []
+    fake_brief.compressed_context = "legacy"
+    fake_brief.schema_version = 1
+    fake_brief.ranked_signals = []
+    fake_brief.retrieved.memories = []
+    fake_brief.forbidden_edits = []
+    fake_brief.allowed_edits = []
+    fake_brief.data_sources = {}
+    fake_brief.file_selection = FileSelection(FileSelectionOrigin.UNAVAILABLE, None, None, ())
+    fake_brief.evidence_bundle = None
+
+    with (
+        patch("chips.mcp.modules.brief.BriefBuilder") as builder_cls,
+        patch(
+            "chips.mcp.modules.brief.agent_brief_to_wire",
+            return_value={"schema_version": 1, "evidence": []},
+        ) as serializer,
+    ):
+        builder_cls.return_value.build_and_log.return_value = fake_brief
+        result = _make_module().get_context_brief("fix login", scope="auth")
+
+    assert result["agent_brief"] == {"schema_version": 1, "evidence": []}
+    serializer.assert_called_once_with(fake_brief)
+
+
 def test_get_context_brief_passes_task_and_scope_to_builder():
     import uuid
     from datetime import datetime, timezone

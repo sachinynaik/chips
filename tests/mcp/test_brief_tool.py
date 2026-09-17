@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from unittest.mock import MagicMock, patch
 
-from chips.compiler.models import ContextBrief, RetrievedItems, SourceStatus
+from chips.compiler.models import ContextBrief, EvidenceBundle, RetrievedItems, SourceStatus
 from chips.compiler.file_selection import FileSelection, FileSelectionOrigin, SelectedFile
 
 
@@ -13,8 +13,9 @@ _TENANT = "aaaaaaaa-0000-0000-0000-000000000001"
 def _fake_brief(task: str, tenant_id: str | None = None) -> ContextBrief:
     import uuid
     from datetime import datetime, timezone
+    brief_id = uuid.uuid4()
     return ContextBrief(
-        brief_id=uuid.uuid4(),
+        brief_id=brief_id,
         task=task,
         scope=None,
         generated_at=datetime.now(timezone.utc),
@@ -38,6 +39,7 @@ def _fake_brief(task: str, tenant_id: str | None = None) -> ContextBrief:
             candidate_limit=30,
             items=(SelectedFile(path="src/auth.py", source_commit_ids=("sha-auth",)),),
         ),
+        evidence_bundle=EvidenceBundle(bundle_id=brief_id),
     )
 
 
@@ -69,6 +71,25 @@ def test_get_context_brief_returns_dict_with_expected_keys():
         "candidate_limit": 30,
         "items": [{"path": "src/auth.py", "source_commit_ids": ["sha-auth"]}],
         "rejected_candidate_count": 0,
+    }
+    assert result["agent_brief"] == {
+        "schema_version": 1,
+        "task": "fix crash",
+        "task_kind": "bugfix",
+        "scope": None,
+        "constraints": [],
+        "forbidden_edits": [],
+        "allowed_edits": [],
+        "file_selection": result["file_selection"],
+        "files": [],
+        "symbols": [],
+        "related_tests": [],
+        "data_sources": {
+            "file_signals": {"status": "not_configured", "detail": "no files provided to build()"},
+            "runtime": {"status": "not_configured", "detail": ""},
+            "workflow": {"status": "not_configured", "detail": ""},
+        },
+        "evidence": [],
     }
 
 

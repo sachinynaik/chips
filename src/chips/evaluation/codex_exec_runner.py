@@ -11,10 +11,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
-from chips.compiler.brief_snapshot import context_brief_to_snapshot
-from chips.compiler.models import ContextBrief
+from chips.compiler.agent_brief import context_brief_to_agent_projection
 from chips.evaluation.execution import AgentExecution
-from chips.evaluation.forward import ForwardTask, ForwardVerificationEvidence
+from chips.evaluation.forward import ForwardVerificationEvidence
 from chips.evaluation.forward_execution import (
     ForwardAgentInput,
     ForwardArmRequest,
@@ -58,8 +57,8 @@ def build_codex_prompt(agent_input: ForwardAgentInput) -> str:
     if agent_input.brief is None:
         return agent_input.task.task_text
 
-    snapshot = context_brief_to_snapshot(agent_input.brief)
-    rendered_brief = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), default=str)
+    projection = context_brief_to_agent_projection(agent_input.brief)
+    rendered_brief = json.dumps(projection, sort_keys=True, separators=(",", ":"), default=str)
     return f"{agent_input.task.task_text}\n\n<chips-brief>\n{rendered_brief}\n</chips-brief>"
 
 

@@ -23,7 +23,11 @@ from chips.mcp.bus import (
     create_bus,
     main,  # noqa: F401
 )
-from chips.mcp.modules.brief import evidence_bundle_to_wire, file_selection_to_wire
+from chips.mcp.modules.brief import (
+    agent_brief_to_wire,
+    evidence_bundle_to_wire,
+    file_selection_to_wire,
+)
 from chips.harvester.repository_scope import repository_scope_from_environment
 from chips.mcp.tools.health import get_harvester_health as _get_harvester_health
 from chips.mcp.tools.health import get_source_health as _get_source_health
@@ -84,6 +88,7 @@ def get_context_brief(
         },
         "file_selection": file_selection_to_wire(brief.file_selection),
         "evidence_bundle": evidence_bundle_to_wire(brief.evidence_bundle),
+        "agent_brief": agent_brief_to_wire(brief),
     }
 
 

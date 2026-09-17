@@ -40,6 +40,7 @@ class OllamaCompressor:
         max_items: int = 20,
         tiktoken_encoding: str = _DEFAULT_TIKTOKEN_ENCODING,
         timeout: float = 120.0,
+        use_llm: bool = False,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._model = model
@@ -52,6 +53,7 @@ class OllamaCompressor:
         # generous so the compressor produces a real summary instead of silently
         # falling back to raw item text. Override per call site if needed.
         self._timeout = timeout
+        self._use_llm = use_llm
 
     def compress(
         self,
@@ -185,6 +187,8 @@ class OllamaCompressor:
 
     def _compress_soft(self, soft_items: list[SoftContextItem], task: str) -> str:
         trimmed = self._trim_soft_items(soft_items)
+        if not self._use_llm:
+            return "\n".join(item.text for item in trimmed)
         prompt = self._build_prompt(task, trimmed)
         try:
             with httpx.Client(timeout=self._timeout) as client:
