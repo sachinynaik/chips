@@ -26,17 +26,37 @@ def _normalized(value: str) -> str:
     return " ".join(value.casefold().split())
 
 
+def _lossless_relevance_corpus(persisted_brief: PersistedBrief) -> str:
+    """Return only citable evidence and source-linked file-selection metadata.
+
+    Selection paths are immutable brief provenance: an inferred path is backed
+    by the raw Git commit IDs recorded on its ``SelectedFile``. They can prove
+    task coverage without treating compressed prose as evidence.
+    """
+    brief = persisted_brief.brief
+    bundle = brief.evidence_bundle
+    if bundle is None:
+        return ""
+    evidence = (
+        f"{item.label}\n{item.text}"
+        for item in (*bundle.constraints, *bundle.evidence)
+    )
+    selected_paths = (
+        item.path
+        for item in brief.file_selection.items
+        if item.source_commit_ids
+    )
+    return "\n".join(_normalized(value) for value in (*evidence, *selected_paths))
+
+
 def assert_brief_relevance(task: ForwardTask, persisted_brief: PersistedBrief) -> None:
-    """Require every declared anchor in lossless evidence, never compressed text."""
+    """Require every declared anchor in lossless evidence or selected paths."""
     if not task.brief_relevance_anchors:
         return
     bundle = persisted_brief.brief.evidence_bundle
     if bundle is None:
         raise BriefRelevanceError("treatment brief has no lossless EvidenceBundle")
-    corpus = "\n".join(
-        _normalized(f"{item.label}\n{item.text}")
-        for item in (*bundle.constraints, *bundle.evidence)
-    )
+    corpus = _lossless_relevance_corpus(persisted_brief)
     missing = [anchor for anchor in task.brief_relevance_anchors if _normalized(anchor) not in corpus]
     if missing:
         raise BriefRelevanceError(

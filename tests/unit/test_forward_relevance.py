@@ -4,6 +4,7 @@ from uuid import uuid4
 import pytest
 
 from chips.compiler.models import ContextBrief, EvidenceBundle, EvidenceItem, RetrievedItems
+from chips.compiler.file_selection import FileSelection, FileSelectionOrigin, SelectedFile
 from chips.evaluation.forward import ForwardTask, PersistedBrief
 from chips.evaluation.forward_relevance import BriefRelevanceError, assert_brief_relevance
 
@@ -46,6 +47,24 @@ def test_relevance_rejects_compressed_only_anchor() -> None:
     assert error.value.diagnostic is not None
     assert error.value.diagnostic.retrieved_memory_count == 0
     assert error.value.diagnostic.file_selection_origin == "unavailable"
+
+
+def test_relevance_accepts_anchor_from_source_linked_selected_path() -> None:
+    task = _task(anchors=("MCP",))
+    persisted = _persisted(task, [])
+    persisted.brief.file_selection = FileSelection(
+        origin=FileSelectionOrigin.INFERRED,
+        repository_id=uuid4(),
+        candidate_limit=30,
+        items=(
+            SelectedFile(
+                path="src/chips/mcp/server.py",
+                source_commit_ids=("a" * 40,),
+            ),
+        ),
+    )
+
+    assert_brief_relevance(task, persisted)
 
 
 def test_relevance_is_noop_without_declared_anchors() -> None:

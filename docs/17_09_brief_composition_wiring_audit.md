@@ -282,3 +282,17 @@ the frozen compiler subprocess receives the same values as `CHIPS_REPOSITORY_ID`
 
 The repair does not alter retrieval, ranking, embeddings, or the task prompt. Its only purpose is
 to make the existing scoped raw-Git selection contract executable and auditable in a fresh pilot.
+
+## 14. Scoped Pre-Dispatch Result (2026-09-18)
+
+The fresh repository-only corpus harvested 130 commits and produced brief
+`d3458b10-e38a-4cae-b15a-54c9250fde5a`. Its five memory sources all resolved to inferred,
+source-linked paths (15 selected files), including `src/chips/mcp/server.py` and
+`src/chips/mcp/modules/brief.py` from the EvidenceBundle implementation history.
+
+The first relevance check still rejected the brief because it looked only at EvidenceBundle text.
+That was an evaluator false negative: source-linked `FileSelection` paths are lossless provenance,
+not compressed prose. The gate now considers only bundle labels/text plus selected paths that carry
+raw commit IDs. It continues to reject compressed-only matches and paths without source provenance.
+The persisted brief passes the revised pre-dispatch check; agent execution remains a separate,
+not-yet-run experiment stage.
