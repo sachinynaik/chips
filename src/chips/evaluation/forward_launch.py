@@ -72,8 +72,11 @@ def run_frozen_forward_pilot(
     run_orchestration: ForwardPilotOrchestrator = run_clean_forward_pilot,
 ) -> CleanForwardPilotRun:
     """Run orchestration with evidence and treatment compilation fixed to baseline source."""
+    if runtime_config.repository_id is None:
+        raise ValueError("forward pilot requires an explicit repository_id")
     callbacks = make_frozen_source_callbacks(
         tenant_id=tenant_id,
+        repository_id=runtime_config.repository_id,
         environment=environment,
         daemon_kwargs=daemon_kwargs,
         connection_factory=connection_factory,

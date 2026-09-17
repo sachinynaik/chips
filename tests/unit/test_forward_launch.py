@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, cast
 
-from chips.evaluation.forward import ForwardTask, PersistedBrief
+from chips.evaluation.forward import ForwardTask
 from chips.evaluation.forward_execution import ForwardArmRequest, ForwardArmSession
 from chips.evaluation.forward_launch import run_frozen_forward_pilot
 from chips.evaluation.runtime import ReplayRuntimeConfig
@@ -31,7 +31,10 @@ def test_launcher_passes_frozen_callbacks_to_generic_orchestration(tmp_path: Pat
         repository=tmp_path / "source",
         baseline_worktree_root=tmp_path / "baselines",
         arm_worktree_root=tmp_path / "arms",
-        runtime_config=ReplayRuntimeConfig(database_url="postgresql://example/chips_replay_forward_launch"),
+        runtime_config=ReplayRuntimeConfig(
+            database_url="postgresql://example/chips_replay_forward_launch",
+            repository_id="21c77b12-5231-4153-a4cd-9b80ce8a7059",
+        ),
         tenant_id="evaluator",
         environment={"CHIPS_EMBEDDING_PROVIDER": "e5"},
         daemon_kwargs={"poll_interval": 60},

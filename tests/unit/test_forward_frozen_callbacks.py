@@ -51,6 +51,7 @@ def test_callbacks_bind_baseline_harvest_and_compiler_to_the_same_evidence_targe
 
     callbacks = make_frozen_source_callbacks(
         tenant_id="tenant-a",
+        repository_id="21c77b12-5231-4153-a4cd-9b80ce8a7059",
         environment={"CHIPS_EMBEDDING_PROVIDER": "e5"},
         daemon_kwargs={"poll_interval": 60},
         connection_factory=cast(Any, object()),
@@ -84,6 +85,7 @@ def test_callbacks_bind_baseline_harvest_and_compiler_to_the_same_evidence_targe
             {
                 "worktree": baseline.worktree,
                 "tenant_id": "tenant-a",
+                "repository_id": "21c77b12-5231-4153-a4cd-9b80ce8a7059",
                 "database_url": target.url,
                 "environment": {"CHIPS_EMBEDDING_PROVIDER": "e5"},
                 "connection_factory": callbacks.connection_factory,
@@ -107,6 +109,7 @@ def test_callbacks_freeze_caller_owned_environment_and_daemon_configuration(tmp_
 
     callbacks = make_frozen_source_callbacks(
         tenant_id=None,
+        repository_id="21c77b12-5231-4153-a4cd-9b80ce8a7059",
         environment=environment,
         daemon_kwargs=daemon_kwargs,
         connection_factory=cast(Any, object()),

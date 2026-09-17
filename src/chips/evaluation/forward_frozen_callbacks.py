@@ -44,6 +44,7 @@ class FrozenSourceCallbacks:
 def make_frozen_source_callbacks(
     *,
     tenant_id: str | None,
+    repository_id: str,
     environment: Mapping[str, str],
     daemon_kwargs: Mapping[str, Any],
     connection_factory: ConnectionFactory,
@@ -80,6 +81,7 @@ def make_frozen_source_callbacks(
             task,
             worktree=evidence.worktree,
             tenant_id=tenant_id,
+            repository_id=repository_id,
             database_url=evidence.target.url,
             environment=dict(frozen_environment),
             connection_factory=connection_factory,
