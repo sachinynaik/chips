@@ -1244,6 +1244,8 @@ def test_forward_task_evidence_provisioner_harvests_exact_base_revision(tmp_path
                 "postgresql://chips:secret@localhost:5432/"
                 "chips_replay_forward_file_signals_not_provided_v1"
             ),
+            repository_id="81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa",
+            tenant_id="evaluator",
         ),
         assert_fresh=lambda url: calls.append(("fresh", url)),
         migrate=lambda url: calls.append(("migrate", url)),
@@ -1256,6 +1258,29 @@ def test_forward_task_evidence_provisioner_harvests_exact_base_revision(tmp_path
     assert result.worktree == tmp_path / "forward-base"
     assert result.harvested_count == 7
     assert [kind for kind, _ in calls] == ["fresh", "migrate", "daemon", "harvest"]
+    daemon_kwargs = calls[2][1]
+    assert daemon_kwargs["repository_id"] == "81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa"
+    assert daemon_kwargs["tenant_id"] == "evaluator"
+
+
+def test_forward_task_evidence_provisioner_rejects_an_unscoped_corpus(tmp_path) -> None:
+    with pytest.raises(ValueError, match="repository_id"):
+        provision_forward_task_evidence(
+            _forward_task(),
+            baseline=ForwardBaseline(
+                task_id="forward-file-signals-not-provided-v1",
+                repository=tmp_path / "source",
+                base_revision="forward-base-sha",
+                worktree=tmp_path / "forward-base",
+            ),
+            config=ReplayRuntimeConfig(
+                database_url=(
+                    "postgresql://chips:secret@localhost:5432/"
+                    "chips_replay_forward_file_signals_not_provided_v1_unscoped"
+                )
+            ),
+            resolve_worktree_revision=lambda worktree: "forward-base-sha",
+        )
 
 
 def test_forward_task_evidence_provisioner_rejects_a_baseline_for_another_task(tmp_path) -> None:

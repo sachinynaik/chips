@@ -271,3 +271,14 @@ The next pilot must provision and harvest a fresh disposable corpus with a stabl
 pre-dispatch diagnostic before agents run. The prior four-arm result remains ineligible; this
 compile-only rejection is retained as the causal evidence for rebuilding the corpus rather than
 altering retrieval heuristics.
+
+## 13. Scoped Evaluator Repair (2026-09-18)
+
+The forward-evaluation runtime now carries an explicit canonical `repository_id` and optional
+`tenant_id` through both evidence provision and baseline compilation. Forward evidence provisioning
+rejects an unscoped configuration before a disposable database is migrated or the harvester runs;
+the frozen compiler subprocess receives the same values as `CHIPS_REPOSITORY_ID` and
+`CHIPS_TENANT_ID`. This closes the configuration route that produced the unscoped corpus above.
+
+The repair does not alter retrieval, ranking, embeddings, or the task prompt. Its only purpose is
+to make the existing scoped raw-Git selection contract executable and auditable in a fresh pilot.

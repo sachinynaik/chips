@@ -67,6 +67,7 @@ def test_compiler_uses_baseline_cwd_then_records_and_resolves_observed_provenanc
         task,
         worktree=tmp_path / "baseline",
         tenant_id="tenant-a",
+        repository_id="81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa",
         database_url="postgresql://evidence/chips",
         environment={
             "CHIPS_DB_URL": "postgresql://wrong/chips",
@@ -86,6 +87,8 @@ def test_compiler_uses_baseline_cwd_then_records_and_resolves_observed_provenanc
     assert commands[0][1] == tmp_path / "baseline"
     assert commands[0][2] == {"task": task.task_text, "scope": None, "files": None, "tenant_id": "tenant-a"}
     assert commands[0][3]["CHIPS_DB_URL"] == "postgresql://evidence/chips"
+    assert commands[0][3]["CHIPS_REPOSITORY_ID"] == "81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa"
+    assert commands[0][3]["CHIPS_TENANT_ID"] == "tenant-a"
     assert commands[0][3]["UNRELATED"] == "kept"
     assert commands[0][3]["PYTHONPATH"] == (
         f"{tmp_path / 'baseline' / 'src'}{os.pathsep}"
@@ -112,6 +115,7 @@ def test_compiler_rejects_wrong_baseline_revision_before_subprocess_or_database(
             task,
             worktree=tmp_path / "baseline",
             tenant_id="tenant-a",
+            repository_id="81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa",
             database_url="postgresql://evidence/chips",
             environment={},
             connection_factory=Mock(),
@@ -133,6 +137,7 @@ def test_compiler_rejects_malformed_baseline_output_before_recording_provenance(
             task,
             worktree=tmp_path / "baseline",
             tenant_id="tenant-a",
+            repository_id="81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa",
             database_url="postgresql://evidence/chips",
             environment={},
             connection_factory=lambda: connection,

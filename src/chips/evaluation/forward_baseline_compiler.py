@@ -13,6 +13,7 @@ from uuid import UUID
 from chips.compiler.brief_snapshot_repository import BriefSnapshotRepository
 from chips.evaluation.forward import ForwardTask, PersistedBrief
 from chips.evaluation.forward_baseline_environment import baseline_child_environment
+from chips.harvester.repository_scope import RepositoryScope
 
 
 BaselineProcessRunner = Callable[..., subprocess.CompletedProcess[str]]
@@ -59,6 +60,7 @@ def compile_forward_brief_in_baseline(
     *,
     worktree: Path,
     tenant_id: str | None,
+    repository_id: str,
     database_url: str,
     environment: Mapping[str, str],
     connection_factory: ConnectionFactory,
@@ -70,6 +72,17 @@ def compile_forward_brief_in_baseline(
     """Build through baseline code, then bind its snapshot to observed compiler SHA."""
     if resolve_worktree_revision(worktree) != task.base_revision:
         raise ValueError("baseline compiler checked-out revision does not match the forward task")
+    repository_scope = RepositoryScope.from_values(
+        repository_id=repository_id,
+        tenant_id=tenant_id,
+    )
+
+    scoped_environment = dict(environment)
+    scoped_environment["CHIPS_REPOSITORY_ID"] = str(repository_scope.repository_id)
+    if repository_scope.tenant_id is None:
+        scoped_environment.pop("CHIPS_TENANT_ID", None)
+    else:
+        scoped_environment["CHIPS_TENANT_ID"] = repository_scope.tenant_id
 
     request = {
         "task": task.task_text,
@@ -84,7 +97,7 @@ def compile_forward_brief_in_baseline(
         text=True,
         capture_output=True,
         check=True,
-        env=baseline_child_environment(worktree, environment, database_url=database_url),
+        env=baseline_child_environment(worktree, scoped_environment, database_url=database_url),
     )
     brief_id = _brief_id_from_output(result.stdout)
 

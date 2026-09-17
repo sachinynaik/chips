@@ -18,6 +18,7 @@ from chips.evaluation.replay import HistoricalTask
 from chips.harvester.daemon import HarvesterDaemon
 from chips.ops.harvest import build_daemon
 from chips.ops.migrate import build_alembic_config
+from chips.harvester.repository_scope import RepositoryScope
 
 
 class BackfillDaemon(Protocol):
@@ -32,10 +33,28 @@ class ReplayRuntimeConfig:
     embedding_environment: Mapping[str, str] | None = None
     poll_interval_seconds: int = 60
     backfill_limit: int = 100_000
+    repository_id: str | None = None
+    tenant_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.poll_interval_seconds < 1 or self.backfill_limit < 1:
             raise ValueError("poll_interval_seconds and backfill_limit must be positive")
+        if self.repository_id is None:
+            if self.tenant_id is not None:
+                raise ValueError("tenant_id requires an explicit repository_id")
+            return
+        RepositoryScope.from_values(
+            repository_id=self.repository_id,
+            tenant_id=self.tenant_id,
+        )
+
+    def repository_scope(self) -> RepositoryScope | None:
+        if self.repository_id is None:
+            return None
+        return RepositoryScope.from_values(
+            repository_id=self.repository_id,
+            tenant_id=self.tenant_id,
+        )
 
 
 @dataclass(frozen=True)
@@ -153,6 +172,8 @@ def provision_forward_task_evidence(
         raise ValueError("forward task evidence requires a validated forward baseline for its task")
     if resolve_worktree_revision(baseline.worktree) != task.base_revision:
         raise ValueError("forward baseline checked-out revision does not match the forward task")
+    if config.repository_scope() is None:
+        raise ValueError("forward task evidence requires an explicit repository_id")
     target, harvested_count = _provision_task_evidence(
         task_id=task.task_id,
         worktree=baseline.worktree,
@@ -190,5 +211,7 @@ def _provision_task_evidence(
         ollama_model=config.ollama_model,
         poll_interval=config.poll_interval_seconds,
         embedding_environment=config.embedding_environment,
+        repository_id=config.repository_id,
+        tenant_id=config.tenant_id,
     )
     return target, daemon.run_once(limit=config.backfill_limit)
