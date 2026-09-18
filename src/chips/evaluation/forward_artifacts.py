@@ -70,6 +70,7 @@ def _execution_payload(execution: AgentExecution) -> dict[str, int | float | boo
         "cached_tokens": execution.cached_tokens,
         "tool_errors": execution.tool_errors,
         "repair_loops": execution.repair_loops,
+        "trace_artifact_id": execution.trace_artifact_id,
     }
 
 

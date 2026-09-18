@@ -7,7 +7,7 @@ import os
 import subprocess
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -50,6 +50,9 @@ class CodexProcessOutput:
 
 CodexProcessRunner = Callable[[list[str], str, Path], CodexProcessOutput]
 ForwardVerifier = Callable[[Path, tuple[str, ...]], ForwardVerificationEvidence]
+TraceCapture = Callable[
+    [ForwardArmRequest, ForwardAgentInput, CodexProcessOutput, str, AgentExecution], str
+]
 
 
 def build_codex_prompt(agent_input: ForwardAgentInput) -> str:
@@ -144,6 +147,7 @@ def create_codex_forward_arm_session(
     config: CodexExecConfig,
     verify: ForwardVerifier,
     run_process: CodexProcessRunner = _run_codex_process,
+    capture_trace: TraceCapture | None = None,
 ) -> ForwardArmSession:
     """Create one fresh process-backed session for an already-isolated worktree."""
     session_id = f"codex:{uuid4()}"
@@ -154,11 +158,18 @@ def create_codex_forward_arm_session(
         if agent_input.task != request.task or agent_input.worktree != request.worktree:
             raise ValueError("Codex session input must match its assigned forward arm")
         started = time.monotonic()
-        output = run_process(command, build_codex_prompt(agent_input), request.worktree)
-        return parse_codex_jsonl(
+        prompt = build_codex_prompt(agent_input)
+        output = run_process(command, prompt, request.worktree)
+        execution = parse_codex_jsonl(
             output.stdout,
             elapsed_seconds=time.monotonic() - started,
             returncode=output.returncode,
+        )
+        if capture_trace is None:
+            return execution
+        return replace(
+            execution,
+            trace_artifact_id=capture_trace(request, agent_input, output, prompt, execution),
         )
 
     return ForwardArmSession(

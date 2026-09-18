@@ -82,7 +82,9 @@ def _pilot() -> CounterbalancedForwardPilot:
     baseline = ForwardArmResult(
         arm="baseline",
         changed_paths=("src/chips/evaluation/forward.py",),
-        execution=AgentExecution(2, 1.0, True, input_tokens=5, tool_errors=1),
+        execution=AgentExecution(
+            2, 1.0, True, input_tokens=5, tool_errors=1, trace_artifact_id="forward-agent-trace:baseline"
+        ),
         verification=evidence,
         accepted=True,
     )
@@ -147,6 +149,7 @@ def test_persist_forward_pilot_records_lossless_brief_and_result_manifest() -> N
     assert manifest["task"]["base_revision"] == "base-sha"
     assert manifest["compiler_revision"] == "base-sha"
     assert manifest["runs"][0]["baseline"]["execution"]["tool_errors"] == 1
+    assert manifest["runs"][0]["baseline"]["execution"]["trace_artifact_id"] == "forward-agent-trace:baseline"
     assert manifest["runs"][0]["baseline"]["verification"]["property_test_artifact_ids"] == [
         "property:one"
     ]

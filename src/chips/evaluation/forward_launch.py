@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -39,6 +41,40 @@ def make_evaluator_session_factory(
 ) -> ForwardArmSessionFactory:
     """Give every fresh Codex arm the same evaluator-owned verification closure."""
 
+    def capture_trace(request: ForwardArmRequest, agent_input, process_output, prompt: str, execution) -> str:
+        """Persist an uncompressed prompt/JSONL trace for later evaluator audit."""
+        payload = {
+            "schema_version": 1,
+            "task_id": request.task.task_id,
+            "arm": request.arm,
+            "worktree": str(request.worktree),
+            "brief_artifact_id": (
+                request.persisted_brief.brief_artifact_id if request.persisted_brief is not None else None
+            ),
+            "prompt": prompt,
+            "raw_jsonl": process_output.stdout,
+            "returncode": process_output.returncode,
+            "execution": {
+                "tool_calls": execution.tool_calls,
+                "elapsed_seconds": execution.elapsed_seconds,
+                "completed": execution.completed,
+                "input_tokens": execution.input_tokens,
+                "output_tokens": execution.output_tokens,
+                "cached_tokens": execution.cached_tokens,
+                "tool_errors": execution.tool_errors,
+                "repair_loops": execution.repair_loops,
+            },
+        }
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        artifact_id = f"forward-agent-trace:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()}"
+        artifact_writer.capture(
+            verification_plan.execution_plan.tenant_id,
+            artifact_id,
+            "forward_agent_trace",
+            payload,
+        )
+        return artifact_id
+
     def verify(worktree: Path, changed_paths: tuple[str, ...]) -> Any:
         return execute_verification(
             verification_plan,
@@ -48,7 +84,7 @@ def make_evaluator_session_factory(
         )
 
     def create(request: ForwardArmRequest) -> ForwardArmSession:
-        return create_session(request, config=codex_config, verify=verify)
+        return create_session(request, config=codex_config, verify=verify, capture_trace=capture_trace)
 
     return create
 

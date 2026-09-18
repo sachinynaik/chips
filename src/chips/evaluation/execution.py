@@ -92,12 +92,15 @@ class AgentExecution:
     cached_tokens: int | None = None
     tool_errors: int | None = None
     repair_loops: int | None = None
+    trace_artifact_id: str | None = None
 
     def __post_init__(self) -> None:
         if self.elapsed_seconds < 0:
             raise ValueError("elapsed_seconds must not be negative")
         for field_name in _TELEMETRY_FIELDS:
             _validate_telemetry(field_name, getattr(self, field_name))
+        if self.trace_artifact_id is not None and not self.trace_artifact_id.strip():
+            raise ValueError("trace_artifact_id must be nonblank when provided")
 
 
 @dataclass(frozen=True)

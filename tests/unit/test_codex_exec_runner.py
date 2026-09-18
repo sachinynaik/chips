@@ -186,6 +186,41 @@ def test_factory_uses_a_fresh_ephemeral_json_session_and_preserves_worktree() ->
     assert session.evidence_store_id
 
 
+def test_factory_cites_a_lossless_trace_artifact_when_a_sink_is_configured() -> None:
+    task = _task()
+    request = ForwardArmRequest(task=task, arm="baseline", worktree=Path("worktree"), persisted_brief=None)
+    captured: dict[str, object] = {}
+
+    def capture_trace(request_, agent_input, process_output, prompt, execution) -> str:
+        captured.update(
+            request=request_,
+            agent_input=agent_input,
+            process_output=process_output,
+            prompt=prompt,
+            execution=execution,
+        )
+        return "forward-agent-trace:abc"
+
+    session = create_codex_forward_arm_session(
+        request,
+        config=CodexExecConfig(command=("codex", "exec")),
+        verify=lambda worktree, changed_paths: None,  # type: ignore[arg-type]
+        run_process=lambda command, prompt, cwd: CodexProcessOutput(
+            '{"type":"turn.completed","usage":{"input_tokens":5}}', 0
+        ),
+        capture_trace=capture_trace,
+    )
+
+    execution = session.run(ForwardAgentInput(task=task, worktree=Path("worktree"), brief=None))
+
+    assert execution.trace_artifact_id == "forward-agent-trace:abc"
+    assert captured["request"] is request
+    assert captured["prompt"] == task.task_text
+    assert captured["process_output"] == CodexProcessOutput(
+        '{"type":"turn.completed","usage":{"input_tokens":5}}', 0
+    )
+
+
 def test_factory_rejects_task_or_worktree_substitution() -> None:
     task = _task()
     brief = _brief()
