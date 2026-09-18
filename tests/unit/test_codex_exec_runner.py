@@ -63,9 +63,12 @@ def _brief() -> ContextBrief:
 def test_build_codex_prompt_keeps_baseline_to_the_normal_task_only() -> None:
     task = _task()
 
-    assert build_codex_prompt(ForwardAgentInput(task=task, worktree=Path("worktree"), brief=None)) == (
-        task.task_text
-    )
+    prompt = build_codex_prompt(ForwardAgentInput(task=task, worktree=Path("worktree"), brief=None))
+
+    assert prompt.startswith(task.task_text)
+    assert "<evaluation-environment>" in prompt
+    assert "G2S2 fallback" in prompt
+    assert "<chips-brief>" not in prompt
 
 
 def test_build_codex_prompt_adds_a_delimited_agent_projection_only_to_treatment() -> None:
@@ -81,6 +84,7 @@ def test_build_codex_prompt_adds_a_delimited_agent_projection_only_to_treatment(
     assert "Use the existing forward evaluator." not in prompt
     assert "compressed_context" not in prompt
     assert "ranked_signals" not in prompt
+    assert "<evaluation-environment>" in prompt
 
 
 def test_parse_codex_jsonl_reports_observed_command_and_usage_metrics() -> None:
@@ -180,7 +184,9 @@ def test_factory_uses_a_fresh_ephemeral_json_session_and_preserves_worktree() ->
         "--model",
         "gpt-5-codex",
     ]
-    assert prompt == task.task_text
+    assert prompt.startswith(task.task_text)
+    assert "<evaluation-environment>" in prompt
+    assert "<chips-brief>" not in prompt
     assert cwd == Path("isolated-worktree")
     assert session.session_id
     assert session.evidence_store_id
@@ -215,7 +221,8 @@ def test_factory_cites_a_lossless_trace_artifact_when_a_sink_is_configured() -> 
 
     assert execution.trace_artifact_id == "forward-agent-trace:abc"
     assert captured["request"] is request
-    assert captured["prompt"] == task.task_text
+    assert str(captured["prompt"]).startswith(task.task_text)
+    assert "<evaluation-environment>" in str(captured["prompt"])
     assert captured["process_output"] == CodexProcessOutput(
         '{"type":"turn.completed","usage":{"input_tokens":5}}', 0
     )

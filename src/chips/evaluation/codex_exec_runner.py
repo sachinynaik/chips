@@ -53,16 +53,26 @@ ForwardVerifier = Callable[[Path, tuple[str, ...]], ForwardVerificationEvidence]
 TraceCapture = Callable[
     [ForwardArmRequest, ForwardAgentInput, CodexProcessOutput, str, AgentExecution], str
 ]
+_EVALUATION_ENVIRONMENT = """<evaluation-environment>
+This is an unattended, isolated forward evaluation. The evaluator authorizes
+the G2S2 fallback when Graphify or another optional search index is unavailable:
+continue with the next available local search mechanism, record the limitation
+in your final response, and do not build or modify index artifacts. Do not ask
+for an interactive choice; implement and verify the assigned task.
+</evaluation-environment>"""
 
 
 def build_codex_prompt(agent_input: ForwardAgentInput) -> str:
     """Build the exact arm prompt without leaking treatment context to baseline."""
     if agent_input.brief is None:
-        return agent_input.task.task_text
+        return f"{agent_input.task.task_text}\n\n{_EVALUATION_ENVIRONMENT}"
 
     projection = context_brief_to_agent_projection(agent_input.brief)
     rendered_brief = json.dumps(projection, sort_keys=True, separators=(",", ":"), default=str)
-    return f"{agent_input.task.task_text}\n\n<chips-brief>\n{rendered_brief}\n</chips-brief>"
+    return (
+        f"{agent_input.task.task_text}\n\n{_EVALUATION_ENVIRONMENT}"
+        f"\n\n<chips-brief>\n{rendered_brief}\n</chips-brief>"
+    )
 
 
 def _usage_value(usage: object, field_name: str) -> int | None:
