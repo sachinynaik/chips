@@ -248,6 +248,45 @@ def test_execution_discards_injected_evaluator_pythonpath() -> None:
     assert captured_environment["PYTHONPATH"] == str(Path("frozen-worktree") / "src")
 
 
+def test_execution_exposes_evaluator_database_only_to_property_and_mutation_checks() -> None:
+    writer = _ArtifactWriter()
+    environments: dict[str, dict[str, str]] = {}
+
+    def run_process(command, **kwargs):
+        environments[command[-1]] = kwargs["env"]
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def execute_plan(plan, *, artifact_writer, runner, pyrefly_runner):
+        checks = []
+        for command in plan.test_commands:
+            runner(command.command, capture_output=True, check=False, text=True, timeout=1)
+            checks.append(
+                VerificationCheck(command.check_id, "test", "passed", (f"test:{command.check_id}",))
+            )
+        return VerificationResult.from_checks(checks, execution_metadata=plan.execution_metadata)
+
+    execute_forward_verification(
+        _plan(),
+        worktree=Path("isolated-worktree"),
+        changed_paths=(),
+        artifact_writer=writer,
+        environment={
+            "CHIPS_DB_URL": "postgresql://evaluator/db",
+            "CHIPS_TEST_DB_ROOT_URL": "postgresql://evaluator/postgres",
+            "CHIPS_EVALUATOR_RUN": "1",
+        },
+        run_process=run_process,
+        execute_plan=execute_plan,
+    )
+
+    assert "CHIPS_DB_URL" not in environments["tests/unit"]
+    assert "CHIPS_TEST_DB_ROOT_URL" not in environments["tests/unit"]
+    assert "CHIPS_EVALUATOR_RUN" not in environments["tests/unit"]
+    for command in ("tests/property", "tests/mutation"):
+        assert environments[command]["CHIPS_DB_URL"] == "postgresql://evaluator/db"
+        assert environments[command]["CHIPS_EVALUATOR_RUN"] == "1"
+
+
 def test_baseline_preflight_excludes_expected_task_property_and_mutation_failures() -> None:
     writer = _ArtifactWriter()
     seen: list[VerificationExecutionPlan] = []
@@ -264,6 +303,35 @@ def test_baseline_preflight_excludes_expected_task_property_and_mutation_failure
 
     assert result.outcome == "accepted"
     assert [command.check_id for command in seen[0].test_commands] == ["unit"]
+
+
+def test_baseline_preflight_strips_evaluator_database_environment() -> None:
+    captured_environment: dict[str, str] = {}
+
+    def run_process(command, **kwargs):
+        captured_environment.update(kwargs["env"])
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def execute_plan(plan, *, artifact_writer, runner, pyrefly_runner):
+        runner(("pytest", "tests/unit"), capture_output=True, check=False, text=True, timeout=1)
+        return VerificationResult.from_checks([VerificationCheck("unit", "test", "passed", ("test:unit",))])
+
+    execute_forward_baseline_preflight(
+        _plan(),
+        worktree=Path("frozen-baseline"),
+        artifact_writer=_ArtifactWriter(),
+        environment={
+            "CHIPS_DB_URL": "postgresql://evaluator/db",
+            "CHIPS_TEST_DB_ROOT_URL": "postgresql://evaluator/postgres",
+            "CHIPS_EVALUATOR_RUN": "1",
+        },
+        run_process=run_process,
+        execute_plan=execute_plan,
+    )
+
+    assert "CHIPS_DB_URL" not in captured_environment
+    assert "CHIPS_TEST_DB_ROOT_URL" not in captured_environment
+    assert "CHIPS_EVALUATOR_RUN" not in captured_environment
 
 
 def test_baseline_preflight_rejects_a_plan_without_a_baseline_check() -> None:

@@ -20,6 +20,11 @@ from chips.verifier.pyrefly_execution import PyreflyCommand
 from chips.verifier.test_execution import TestCommand
 
 
+_EVALUATOR_ONLY_ENVIRONMENT_KEYS = frozenset(
+    {"CHIPS_DB_URL", "CHIPS_TEST_DB_ROOT_URL", "CHIPS_EVALUATOR_RUN"}
+)
+
+
 @dataclass(frozen=True, slots=True)
 class ForwardVerificationPlan:
     """Predeclared evaluator checks and their property/mutation classifications."""
@@ -104,12 +109,66 @@ def execute_forward_verification(
         tenant_id=plan.execution_plan.tenant_id,
         paths=paths,
     )
-    runner = _worktree_runner(worktree, run_process, environment=environment)
-    result = execute_plan(
+    if environment is None:
+        runner = _worktree_runner(worktree, run_process)
+        result = execute_plan(
+            plan.execution_plan,
+            artifact_writer=artifact_writer,
+            runner=runner,
+            pyrefly_runner=runner,
+        )
+        return ForwardVerificationEvidence(
+            verification=result,
+            property_test_artifact_ids=_artifact_ids_for_checks(
+                result, plan.property_check_ids
+            ),
+            mutation_test_artifact_ids=_artifact_ids_for_checks(
+                result, plan.mutation_check_ids
+            ),
+            changed_path_artifact_id=changed_path_artifact_id,
+        )
+
+    external_check_ids = {*plan.property_check_ids, *plan.mutation_check_ids}
+    ordinary_plan = replace(
         plan.execution_plan,
+        test_commands=tuple(
+            command
+            for command in plan.execution_plan.test_commands
+            if command.check_id not in external_check_ids
+        ),
+    )
+    external_plan = replace(
+        plan.execution_plan,
+        test_commands=tuple(
+            command
+            for command in plan.execution_plan.test_commands
+            if command.check_id in external_check_ids
+        ),
+        pyrefly_commands=(),
+        observations=(),
+    )
+    ordinary_runner = _worktree_runner(
+        worktree,
+        run_process,
+        environment=_ordinary_environment(environment),
+        strip_environment_keys=_EVALUATOR_ONLY_ENVIRONMENT_KEYS,
+    )
+    external_runner = _worktree_runner(worktree, run_process, environment=environment)
+    ordinary_result = execute_plan(
+        ordinary_plan,
         artifact_writer=artifact_writer,
-        runner=runner,
-        pyrefly_runner=runner,
+        runner=ordinary_runner,
+        pyrefly_runner=ordinary_runner,
+    )
+    external_result = execute_plan(
+        external_plan,
+        artifact_writer=artifact_writer,
+        runner=external_runner,
+        pyrefly_runner=external_runner,
+    )
+    result = VerificationResult.from_checks(
+        (*ordinary_result.checks, *external_result.checks),
+        execution_metadata=plan.execution_plan.execution_metadata,
     )
     return ForwardVerificationEvidence(
         verification=result,
@@ -158,7 +217,12 @@ def execute_forward_baseline_preflight(
         raise ValueError(
             "forward baseline preflight requires at least one ordinary check"
         )
-    runner = _worktree_runner(worktree, run_process, environment=environment)
+    runner = _worktree_runner(
+        worktree,
+        run_process,
+        environment=_ordinary_environment(environment),
+        strip_environment_keys=_EVALUATOR_ONLY_ENVIRONMENT_KEYS,
+    )
     return execute_plan(
         preflight_plan,
         artifact_writer=artifact_writer,
@@ -210,6 +274,7 @@ def _worktree_runner(
     run_process: Callable[..., Any],
     *,
     environment: Mapping[str, str] | None = None,
+    strip_environment_keys: frozenset[str] = frozenset(),
 ) -> Callable[..., Any]:
     def run(command: Sequence[str], **kwargs: Any) -> Any:
         if (
@@ -227,11 +292,23 @@ def _worktree_runner(
         # with an older frozen migration/test schema and invalidate a pilot.
         kwargs.pop("env", None)
         child_environment = os.environ.copy()
+        for key in strip_environment_keys:
+            child_environment.pop(key, None)
         child_environment.update(environment or {})
         child_environment["PYTHONPATH"] = str(worktree / "src")
         return run_process(tuple(command), cwd=worktree, env=child_environment, **kwargs)
 
     return run
+
+
+def _ordinary_environment(environment: Mapping[str, str] | None) -> dict[str, str]:
+    """Remove evaluator-only inputs from ordinary regression/static checks."""
+
+    return {
+        key: value
+        for key, value in (environment or {}).items()
+        if key not in _EVALUATOR_ONLY_ENVIRONMENT_KEYS
+    }
 
 
 def _artifact_ids_for_checks(
