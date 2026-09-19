@@ -86,6 +86,7 @@ def test_runner_composes_lazy_evaluator_artifacts_only_after_frozen_pilot(
         "verification_environment": {
             "CHIPS_DB_URL": config.runtime_config.database_url,
             "CHIPS_TEST_DB_ROOT_URL": "postgresql://example/postgres",
+            "CHIPS_EVALUATOR_RUN": "1",
         },
     }
     pilot_task, pilot_kwargs = observed["pilot"]

@@ -12,6 +12,9 @@ from chips.evaluation.forward_verifier import (
     execute_forward_verification,
     make_task_scoped_forward_verification_plan,
 )
+from chips.evaluation.forward_file_signals_runner import (
+    make_evaluator_verification_environment,
+)
 from chips.verifier.orchestrator import VerificationExecutionPlan
 from chips.verifier.pyrefly_execution import PyreflyCommand
 from chips.verifier.test_execution import TestCommand as _TestCommand
@@ -280,3 +283,15 @@ def test_baseline_preflight_rejects_a_plan_without_a_baseline_check() -> None:
             worktree=Path("frozen-baseline"),
             artifact_writer=_ArtifactWriter(),
         )
+
+
+def test_evaluator_verification_environment_enables_external_contracts() -> None:
+    environment = make_evaluator_verification_environment(
+        database_url="postgresql://postgres:postgres@127.0.0.1:5498/chips_eval"
+    )
+
+    assert environment == {
+        "CHIPS_DB_URL": "postgresql://postgres:postgres@127.0.0.1:5498/chips_eval",
+        "CHIPS_TEST_DB_ROOT_URL": "postgresql://postgres:postgres@127.0.0.1:5498/postgres",
+        "CHIPS_EVALUATOR_RUN": "1",
+    }

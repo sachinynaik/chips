@@ -1,0 +1,12 @@
+{
+  "base_revision": "ed75786de1928315cd767d1ad45e06a5084359fa",
+  "brief_id": "ce1dd251-70e9-4039-8328-680a85a98689",
+  "codex_model": "gpt-5.6-luna",
+  "embedding": {
+    "base_url": "http://127.0.0.1:38002",
+    "dimensions": 768,
+    "model": "intfloat/multilingual-e5-base",
+    "revision": "local-azimuth-e5-base-unverified-revision"
+  },
+  "task_id": "forward-requirement-coverage-v2"
+}

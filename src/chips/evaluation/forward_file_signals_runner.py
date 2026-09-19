@@ -39,6 +39,23 @@ ArtifactWriterFactory = Callable[[ConnectionFactory], VerificationArtifactWriter
 SnapshotResolverFactory = Callable[[ConnectionFactory, str | None], PersistedBriefResolver]
 
 
+def make_evaluator_verification_environment(*, database_url: str) -> dict[str, str]:
+    """Build the isolated environment shared by every evaluator-owned check.
+
+    The external property suites are intentionally skipped in ordinary repository
+    runs.  Forward-pilot verification is the sole execution path that enables
+    them, preventing an agent candidate from passing because a contract test was
+    silently skipped.
+    """
+
+    database_root_url = database_url.rsplit("/", 1)[0] + "/postgres"
+    return {
+        "CHIPS_DB_URL": database_url,
+        "CHIPS_TEST_DB_ROOT_URL": database_root_url,
+        "CHIPS_EVALUATOR_RUN": "1",
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class ForwardPilotConfig:
     """All explicit inputs needed for a reproducible two-arm evaluator run."""
@@ -152,11 +169,9 @@ def run_forward_pilot(
         "verification_plan": verification_plan,
         "artifact_writer": artifact_writer,
     }
-    database_root_url = config.runtime_config.database_url.rsplit("/", 1)[0] + "/postgres"
-    verification_environment = {
-        "CHIPS_DB_URL": config.runtime_config.database_url,
-        "CHIPS_TEST_DB_ROOT_URL": database_root_url,
-    }
+    verification_environment = make_evaluator_verification_environment(
+        database_url=config.runtime_config.database_url,
+    )
     session_kwargs["verification_environment"] = verification_environment
     session_factory = make_session_factory(**session_kwargs)
     def pre_dispatch(
