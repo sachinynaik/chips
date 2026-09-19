@@ -6,6 +6,7 @@ from subprocess import CalledProcessError, CompletedProcess
 import pytest
 
 from chips.evaluation.forward import ForwardTask
+from chips.evaluation import forward_baseline
 from chips.evaluation.forward_baseline import isolated_forward_baseline
 
 
@@ -22,6 +23,25 @@ def _task(base_revision: str = "a" * 40, task_id: str = "forward-baseline") -> F
 
 def _result(command: list[str], stdout: str = "") -> CompletedProcess[str]:
     return CompletedProcess(command, 0, stdout=stdout, stderr="")
+
+
+def test_default_git_runner_returns_nonzero_result_for_diagnostic_reporting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    command = ["git", "worktree", "add"]
+    observed: dict[str, object] = {}
+
+    def run(*args: object, **kwargs: object) -> CompletedProcess[str]:
+        observed.update(kwargs)
+        return CompletedProcess(command, 128, stdout="", stderr="target already exists")
+
+    monkeypatch.setattr(forward_baseline.subprocess, "run", run)
+
+    result = forward_baseline._run_git(command)
+
+    assert result.returncode == 128
+    assert result.stderr == "target already exists"
+    assert observed["check"] is False
 
 
 def test_baseline_rejects_a_dirty_source_before_creating_a_worktree(tmp_path: Path) -> None:

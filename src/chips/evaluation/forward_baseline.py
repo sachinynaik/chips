@@ -31,7 +31,9 @@ class ForwardBaseline:
 
 
 def _run_git(command: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(command, check=True, capture_output=True, text=True)
+    # Callers convert non-zero results into source-preserving diagnostics.
+    # ``check=True`` would discard Git's stderr in a CalledProcessError first.
+    return subprocess.run(command, check=False, capture_output=True, text=True)
 
 
 @contextmanager
