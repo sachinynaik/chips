@@ -35,6 +35,23 @@ class BriefSnapshotRepository:
     def __init__(self, connection: psycopg.Connection[Any]) -> None:
         self._connection = connection
 
+    def has_snapshot_for_tenant(self, brief_id: UUID, tenant_id: str | None) -> bool:
+        """Report whether any persisted snapshot exists without decoding or mutating it."""
+        if tenant_id is None:
+            statement = (
+                "SELECT brief_snapshot IS NOT NULL FROM cortex_briefs "
+                "WHERE brief_id = %s AND tenant_id IS NULL"
+            )
+            parameters: tuple[str, ...] = (str(brief_id),)
+        else:
+            statement = (
+                "SELECT brief_snapshot IS NOT NULL FROM cortex_briefs "
+                "WHERE brief_id = %s AND tenant_id = %s"
+            )
+            parameters = (str(brief_id), tenant_id)
+        row = self._connection.execute(statement, parameters).fetchone()
+        return row is not None and row[0] is True
+
     def get_for_tenant(self, brief_id: UUID, tenant_id: str | None) -> ContextBrief:
         if tenant_id is None:
             statement = (

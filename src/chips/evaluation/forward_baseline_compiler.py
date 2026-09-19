@@ -151,7 +151,7 @@ def compile_forward_brief_in_baseline(
     connection = connection_factory()
     try:
         repository = repository_factory(connection)
-        if legacy_snapshot is not None:
+        if legacy_snapshot is not None and not repository.has_snapshot_for_tenant(brief_id, tenant_id):
             repository.materialize_legacy_snapshot(brief_id, tenant_id, legacy_snapshot)
         repository.record_forward_compiler_revision(brief_id, tenant_id, task.base_revision)
         snapshot = repository.get_forward_for_tenant(brief_id, tenant_id)

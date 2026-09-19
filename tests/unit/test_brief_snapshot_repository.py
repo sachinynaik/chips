@@ -58,6 +58,39 @@ def _repository_for(snapshot: object = _MISSING) -> tuple[BriefSnapshotRepositor
     return BriefSnapshotRepository(connection), connection, cursor
 
 
+@pytest.mark.parametrize(
+    ("tenant_id", "row", "expected"),
+    [
+        (None, (True,), True),
+        ("tenant-a", (False,), False),
+        ("tenant-a", None, False),
+    ],
+)
+def test_has_snapshot_for_tenant_checks_presence_without_decoding(
+    tenant_id: str | None, row: tuple[bool] | None, expected: bool
+) -> None:
+    brief = _brief(tenant_id=tenant_id)
+    cursor = Mock()
+    cursor.fetchone.return_value = row
+    connection = Mock()
+    connection.execute.return_value = cursor
+
+    actual = BriefSnapshotRepository(connection).has_snapshot_for_tenant(
+        brief.brief_id, tenant_id
+    )
+
+    assert actual is expected
+    statement, params = connection.execute.call_args.args
+    assert "brief_snapshot IS NOT NULL" in statement
+    if tenant_id is None:
+        assert "tenant_id IS NULL" in statement
+        assert params == (str(brief.brief_id),)
+    else:
+        assert "tenant_id = %s" in statement
+        assert params == (str(brief.brief_id), tenant_id)
+    connection.commit.assert_not_called()
+
+
 def test_get_for_tenant_decodes_matching_non_null_tenant_snapshot() -> None:
     expected = _brief()
     repository, connection, _ = _repository_for(context_brief_to_snapshot(expected))
