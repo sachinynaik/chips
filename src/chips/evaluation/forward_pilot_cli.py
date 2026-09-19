@@ -55,6 +55,7 @@ def parse_forward_pilot_args(
     parser.add_argument("--artifact-tenant-id", default="evaluator")
     parser.add_argument("--brief-tenant-id")
     parser.add_argument("--codex-model")
+    parser.add_argument("--codex-timeout-seconds", type=float, default=600.0)
     parser.add_argument(
         "--baseline-python-executable",
         help="Interpreter from the frozen baseline lockfile environment.",
@@ -69,6 +70,8 @@ def build_forward_pilot_config(
     harness_task: str,
 ) -> ForwardPilotConfig:
     """Build a fully explicit config without coupling it to an evaluator task."""
+
+    codex_timeout_seconds = getattr(args, "codex_timeout_seconds", 600.0)
 
     return ForwardPilotConfig(
         task=make_task(args.base_revision),
@@ -93,7 +96,9 @@ def build_forward_pilot_config(
         },
         daemon_kwargs={"poll_interval": 60},
         evaluator_root=args.evaluator_root,
-        codex_config=CodexExecConfig(model=args.codex_model),
+        codex_config=CodexExecConfig(
+            model=args.codex_model, timeout_seconds=codex_timeout_seconds
+        ),
         evaluation_id=args.evaluation_id,
         baseline_python_executable=args.baseline_python_executable,
         reproducibility=ForwardPilotReproducibility(
@@ -102,6 +107,9 @@ def build_forward_pilot_config(
             harness_config={"forward_task": harness_task},
             tool_permissions=("workspace-write",),
             environment_identity=args.environment_identity,
-            budget={"verification_timeout_seconds": 600},
+            budget={
+                "verification_timeout_seconds": 600,
+                "agent_timeout_seconds": codex_timeout_seconds,
+            },
         ),
     )

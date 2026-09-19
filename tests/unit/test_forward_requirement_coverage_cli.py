@@ -28,6 +28,7 @@ def test_requirement_coverage_cli_builds_the_declared_task_and_explicit_luna_mod
         artifact_tenant_id="evaluator",
         brief_tenant_id=None,
         codex_model="gpt-5.6-luna",
+        codex_timeout_seconds=600.0,
         baseline_python_executable="C:/Python313/python.exe",
     )
 
@@ -35,5 +36,6 @@ def test_requirement_coverage_cli_builds_the_declared_task_and_explicit_luna_mod
 
     assert config.task.task_id == REQUIREMENT_COVERAGE_TASK_ID
     assert config.codex_config.model == "gpt-5.6-luna"
+    assert config.codex_config.timeout_seconds == 600.0
     assert config.runtime_config.ollama_base_url == "http://127.0.0.1:11435"
     assert config.environment["CHIPS_E5_BASE_URL"] == "http://127.0.0.1:38002"

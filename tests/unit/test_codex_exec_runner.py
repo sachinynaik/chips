@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 import os
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -269,6 +270,25 @@ def test_process_uses_platform_default_and_sets_live_g2s2_parent(monkeypatch) ->
     expected = "codex.cmd" if os.name == "nt" else "codex"
     assert captured["args"][0][0] == expected
     assert captured["env"]["G2S2_CLI_PID"] == str(os.getpid())
+    assert captured["timeout"] == 600.0
+
+
+def test_process_records_a_timeout_as_an_incomplete_agent_run(monkeypatch) -> None:
+    def fake_run(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"], output="partial output")
+
+    monkeypatch.setattr("chips.evaluation.codex_exec_runner.subprocess.run", fake_run)
+
+    output = _run_codex_process(["codex", "exec"], "task", Path("repo"), timeout_seconds=12.0)
+
+    assert output.returncode == 124
+    assert "timed out after 12.0 seconds" in output.stdout
+
+
+@pytest.mark.parametrize("timeout_seconds", [0, -1])
+def test_config_rejects_nonpositive_arm_timeout(timeout_seconds: float) -> None:
+    with pytest.raises(ValueError, match="timeout_seconds"):
+        CodexExecConfig(timeout_seconds=timeout_seconds)
 
 
 def test_process_preserves_caller_g2s2_parent(monkeypatch) -> None:

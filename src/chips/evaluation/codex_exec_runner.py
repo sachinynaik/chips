@@ -32,12 +32,15 @@ class CodexExecConfig:
 
     command: tuple[str, ...] = field(default_factory=_default_codex_command)
     model: str | None = None
+    timeout_seconds: float = 600.0
 
     def __post_init__(self) -> None:
         if not self.command or any(not value for value in self.command):
             raise ValueError("codex command must not be empty")
         if self.model is not None and not self.model.strip():
             raise ValueError("codex model must not be blank")
+        if self.timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,19 +131,22 @@ def parse_codex_jsonl(
     )
 
 
-def _run_codex_process(command: list[str], prompt: str, cwd: Path) -> CodexProcessOutput:
+def _run_codex_process(
+    command: list[str], prompt: str, cwd: Path, *, timeout_seconds: float = 600.0
+) -> CodexProcessOutput:
     environment = os.environ.copy()
     environment.setdefault("G2S2_CLI_PID", str(os.getpid()))
-    completed = subprocess.run(
-        [*command, "-"],
-        check=False,
-        cwd=cwd,
-        input=prompt,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        env=environment,
-    )
+    try:
+        completed = subprocess.run(
+            [*command, "-"], check=False, cwd=cwd, input=prompt, capture_output=True,
+            text=True, encoding="utf-8", env=environment, timeout=timeout_seconds,
+        )
+    except subprocess.TimeoutExpired as error:
+        partial = error.output.decode(errors="replace") if isinstance(error.output, bytes) else error.output or ""
+        return CodexProcessOutput(
+            stdout=f"{partial}\n[evaluator] codex timed out after {timeout_seconds} seconds",
+            returncode=124,
+        )
     return CodexProcessOutput(stdout=completed.stdout, returncode=completed.returncode)
 
 
@@ -169,7 +175,12 @@ def create_codex_forward_arm_session(
             raise ValueError("Codex session input must match its assigned forward arm")
         started = time.monotonic()
         prompt = build_codex_prompt(agent_input)
-        output = run_process(command, prompt, request.worktree)
+        if run_process is _run_codex_process:
+            output = _run_codex_process(
+                command, prompt, request.worktree, timeout_seconds=config.timeout_seconds
+            )
+        else:
+            output = run_process(command, prompt, request.worktree)
         execution = parse_codex_jsonl(
             output.stdout,
             elapsed_seconds=time.monotonic() - started,
