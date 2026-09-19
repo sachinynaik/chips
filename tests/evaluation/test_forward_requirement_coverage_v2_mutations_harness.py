@@ -69,3 +69,44 @@ def test_each_targeted_mutation_changes_its_declared_public_contract(
             assert [item.value for item in fields["evidence_ids"].elts] == ["mem:cross-brief"]
         else:
             assert "requirement_coverage" not in fields
+
+
+@pytest.mark.parametrize(
+    ("mutation_name", "source", "keyword", "expected"),
+    [
+        (
+            "requirement-id-from-position",
+            "RequirementCoverage(requirement_id=identifier)",
+            "requirement_id",
+            "mutant-id",
+        ),
+        (
+            "cross-brief-citation",
+            "RequirementCoverage(evidence_ids=ids)",
+            "evidence_ids",
+            "mem:cross-brief",
+        ),
+    ],
+)
+def test_mutations_apply_to_constructor_keyword_arguments(
+    mutation_name: str,
+    source: str,
+    keyword: str,
+    expected: str,
+) -> None:
+    mutation = next(item for item in _MODULE.MUTATIONS if item.name == mutation_name)
+    transformer = _MODULE._MutationTransformer(mutation)
+
+    mutated = transformer.visit(ast.parse(source))
+
+    assert transformer.changed is True
+    expression = ast.fix_missing_locations(mutated).body[0]
+    assert isinstance(expression, ast.Expr)
+    assert isinstance(expression.value, ast.Call)
+    value = next(item.value for item in expression.value.keywords if item.arg == keyword)
+    if keyword == "requirement_id":
+        assert isinstance(value, ast.Constant)
+        assert value.value == expected
+    else:
+        assert isinstance(value, ast.List)
+        assert [item.value for item in value.elts if isinstance(item, ast.Constant)] == [expected]

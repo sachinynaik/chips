@@ -66,6 +66,23 @@ class _MutationTransformer(ast.NodeTransformer):
             break
         return node
 
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        self.generic_visit(node)
+        if self.changed:
+            return node
+        for keyword in node.keywords:
+            if keyword.arg != self._mutation.field:
+                continue
+            if self._mutation.replacement is None:
+                # A constructor argument cannot be removed safely without
+                # knowing whether it is required, so only field-value
+                # mutations target calls.
+                continue
+            keyword.value = ast.copy_location(self._mutation.replacement, keyword.value)
+            self.changed = True
+            break
+        return node
+
 
 def _candidate_sources(worktree: Path, mutation: Mutation) -> tuple[Path, ...]:
     sources = tuple(sorted((worktree / "src").rglob("*.py")))
