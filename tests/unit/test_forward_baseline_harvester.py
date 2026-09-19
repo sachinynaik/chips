@@ -50,6 +50,7 @@ def test_harvester_migrates_fresh_target_then_runs_baseline_daemon_in_its_worktr
         environment={"CHIPS_DB_URL": "ignored", "PYTHONPATH": "preserve"},
         daemon_kwargs={"poll_interval": 3, "embedding_environment": {"E5": "enabled"}},
         target_factory=lambda database_url, task_id: target,
+        ensure_target=lambda created: events.append("create"),
         assert_fresh=lambda url: events.append("fresh"),
         migrate=lambda url: events.append("migrate"),
         run_process=run_process,
@@ -61,7 +62,7 @@ def test_harvester_migrates_fresh_target_then_runs_baseline_daemon_in_its_worktr
     assert result.target is target
     assert result.worktree == tmp_path / "baseline"
     assert result.harvested_count == 7
-    assert events == ["fresh", "migrate", "process"]
+    assert events == ["create", "fresh", "migrate", "process"]
     command, cwd, request, environment = process_calls[0]
     assert command[:2] == (sys.executable, "-c")
     assert cwd == tmp_path / "baseline"
@@ -100,6 +101,37 @@ def test_harvester_rejects_wrong_revision_before_database_lifecycle_or_subproces
     assert events == []
 
 
+def test_harvester_creates_target_before_checking_that_it_is_fresh(tmp_path: Path) -> None:
+    task = _task()
+    target = ReplayDatabaseTarget("postgresql://example/target", "target", task.task_id)
+    events: list[str] = []
+
+    provision_forward_evidence_in_baseline(
+        task,
+        worktree=tmp_path / "baseline",
+        config=ReplayRuntimeConfig(database_url="postgresql://example/chips"),
+        environment={},
+        daemon_kwargs={},
+        target_factory=lambda database_url, task_id: target,
+        ensure_target=lambda created: events.append(f"create:{created.database_name}"),
+        assert_fresh=lambda url: events.append(f"fresh:{url}"),
+        migrate=lambda url: events.append(f"migrate:{url}"),
+        run_process=lambda command, **kwargs: CompletedProcess(
+            command,
+            0,
+            stdout=json.dumps({"harvested_count": 0}),
+            stderr="",
+        ),
+        resolve_worktree_revision=lambda path: task.base_revision,
+    )
+
+    assert events == [
+        "create:target",
+        "fresh:postgresql://example/target",
+        "migrate:postgresql://example/target",
+    ]
+
+
 @pytest.mark.parametrize("stdout", ["not-json", json.dumps({"harvested_count": -1}), json.dumps({})])
 def test_harvester_rejects_invalid_baseline_daemon_output(tmp_path: Path, stdout: str) -> None:
     task = _task()
@@ -113,6 +145,7 @@ def test_harvester_rejects_invalid_baseline_daemon_output(tmp_path: Path, stdout
             environment={},
             daemon_kwargs={},
             target_factory=lambda database_url, task_id: target,
+            ensure_target=lambda created: None,
             assert_fresh=lambda url: None,
             migrate=lambda url: None,
             run_process=lambda command, **kwargs: CompletedProcess(command, 0, stdout=stdout, stderr=""),
@@ -143,6 +176,7 @@ def test_harvester_surfaces_frozen_subprocess_stderr(tmp_path: Path) -> None:
             environment={},
             daemon_kwargs={},
             target_factory=lambda database_url, task_id: target,
+            ensure_target=lambda created: None,
             assert_fresh=lambda url: None,
             migrate=lambda url: None,
             run_process=run_process,

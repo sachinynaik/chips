@@ -6,7 +6,8 @@ from dataclasses import dataclass, field
 logger = logging.getLogger(__name__)
 
 # Defaults: if mean memory confidence >= 0.75 and we have >= 3 memories,
-# secondary sources (diffs, file signals) are unlikely to add signal.
+# broad diff retrieval is unlikely to add signal. File and test evidence remain
+# required for an actionable coding-agent brief.
 _DEFAULT_CONFIDENCE_THRESHOLD = 0.75
 _DEFAULT_MIN_ITEMS = 3
 
@@ -32,7 +33,8 @@ def evaluate(
     Uses the semantic similarity / confidence scores already present on each
     memory dict (set by retrieve_memories before learning adjustments are applied).
     If mean confidence is high enough and we have sufficient items, there is
-    diminishing return from diffs and file-signal sources.
+    diminishing return from broad diff retrieval. Selected-file signals and
+    related tests remain part of the required evidence chain.
     """
     if not memories:
         return GovernorDecision(
@@ -65,7 +67,7 @@ def evaluate(
             reason=f"mean confidence {mean_conf:.3f} below threshold {confidence_threshold}",
         )
 
-    skipped = ["diffs", "file_signals"]
+    skipped = ["diffs"]
     reason = (
         f"mean confidence {mean_conf:.3f} >= {confidence_threshold} "
         f"with {n} memories — skipping {', '.join(skipped)}"

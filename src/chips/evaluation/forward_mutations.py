@@ -41,14 +41,14 @@ def file_signal_contract_mutations() -> tuple[TargetedMutation, ...]:
         TargetedMutation(
             "no-candidate-status",
             "src/chips/compiler/builder.py",
-            'status="not_provided",\n                            detail="no caller-supplied files or inferred candidates",',
-            'status="not_configured",\n                            detail="no caller-supplied files or inferred candidates",',
+            'status="not_provided",\n                        detail="no caller-supplied files or inferred candidates",',
+            'status="not_configured",\n                        detail="no caller-supplied files or inferred candidates",',
         ),
         TargetedMutation(
-            "governor-status",
+            "governor-file-signal-omission",
             "src/chips/compiler/builder.py",
-            'file_signals_status = SourceStatus(\n                    status="not_configured",',
-            'file_signals_status = SourceStatus(\n                    status="not_provided",',
+            "file_signals = retrieve_file_signals(\n                self._conn, effective_files, tenant_id=tenant_id\n            )",
+            "file_signals = []",
         ),
         TargetedMutation(
             "mcp-file-signals-omission",

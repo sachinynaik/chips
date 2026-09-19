@@ -83,6 +83,10 @@ def test_runner_composes_lazy_evaluator_artifacts_only_after_frozen_pilot(
         "codex_config": config.codex_config,
         "verification_plan": plan,
         "artifact_writer": lazy_writer,
+        "verification_environment": {
+            "CHIPS_DB_URL": config.runtime_config.database_url,
+            "CHIPS_TEST_DB_ROOT_URL": "postgresql://example/postgres",
+        },
     }
     pilot_task, pilot_kwargs = observed["pilot"]
     assert pilot_task is config.task

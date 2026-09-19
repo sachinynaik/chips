@@ -56,6 +56,7 @@ class ForwardPilotConfig:
     codex_config: CodexExecConfig
     evaluation_id: str
     reproducibility: ForwardPilotReproducibility
+    baseline_python_executable: str | None = None
 
     def __post_init__(self) -> None:
         if not self.artifact_tenant_id.strip():
@@ -146,11 +147,18 @@ def run_forward_pilot(
     )
     artifact_writer = make_writer(connection_factory)
     resolver = make_resolver(connection_factory, config.brief_tenant_id)
-    session_factory = make_session_factory(
-        codex_config=config.codex_config,
-        verification_plan=verification_plan,
-        artifact_writer=artifact_writer,
-    )
+    session_kwargs: dict[str, Any] = {
+        "codex_config": config.codex_config,
+        "verification_plan": verification_plan,
+        "artifact_writer": artifact_writer,
+    }
+    database_root_url = config.runtime_config.database_url.rsplit("/", 1)[0] + "/postgres"
+    verification_environment = {
+        "CHIPS_DB_URL": config.runtime_config.database_url,
+        "CHIPS_TEST_DB_ROOT_URL": database_root_url,
+    }
+    session_kwargs["verification_environment"] = verification_environment
+    session_factory = make_session_factory(**session_kwargs)
     def pre_dispatch(
         task: ForwardTask,
         evidence: ForwardTaskEvidence,
@@ -160,6 +168,7 @@ def run_forward_pilot(
             verification_plan,
             worktree=evidence.worktree,
             artifact_writer=artifact_writer,
+            environment=verification_environment,
         )
         if result.outcome != "accepted":
             artifact_writer.capture(
@@ -174,20 +183,25 @@ def run_forward_pilot(
             )
             raise ValueError("forward pilot baseline preflight rejected; no agent arms were dispatched")
 
+    pilot_kwargs: dict[str, Any] = {
+        "repository": config.repository,
+        "baseline_worktree_root": config.baseline_worktree_root,
+        "arm_worktree_root": config.arm_worktree_root,
+        "runtime_config": config.runtime_config,
+        "tenant_id": config.brief_tenant_id,
+        "environment": config.environment,
+        "daemon_kwargs": config.daemon_kwargs,
+        "connection_factory": connection_factory,
+        "resolve_persisted_brief": resolver,
+        "session_factory": session_factory,
+        "observe_changed_paths": observe_changed_paths,
+        "pre_dispatch": pre_dispatch,
+    }
+    if config.baseline_python_executable is not None:
+        pilot_kwargs["baseline_python_executable"] = config.baseline_python_executable
     clean_run = run_pilot(
         config.task,
-        repository=config.repository,
-        baseline_worktree_root=config.baseline_worktree_root,
-        arm_worktree_root=config.arm_worktree_root,
-        runtime_config=config.runtime_config,
-        tenant_id=config.brief_tenant_id,
-        environment=config.environment,
-        daemon_kwargs=config.daemon_kwargs,
-        connection_factory=connection_factory,
-        resolve_persisted_brief=resolver,
-        session_factory=session_factory,
-        observe_changed_paths=observe_changed_paths,
-        pre_dispatch=pre_dispatch,
+        **pilot_kwargs,
     )
     persistence = persist(
         artifact_writer,

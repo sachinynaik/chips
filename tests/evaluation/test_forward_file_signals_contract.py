@@ -46,7 +46,7 @@ def test_absent_and_empty_file_inputs_are_not_reported_as_infrastructure_outages
         assert source.detail
 
 
-def test_governor_short_circuit_remains_not_configured() -> None:
+def test_governor_short_circuit_preserves_selected_file_and_test_evidence() -> None:
     builder = BriefBuilder(
         conn=MagicMock(),
         embedder=MagicMock(embed=MagicMock(return_value=[0.1] * 768)),
@@ -71,11 +71,24 @@ def test_governor_short_circuit_remains_not_configured() -> None:
             ],
         ),
         patch("chips.compiler.builder.governor_evaluate", return_value=governor),
+        patch(
+            "chips.compiler.builder.retrieve_file_signals",
+            return_value=[{"file_path": "src/chips/verifier/durability.py"}],
+        ),
+        patch(
+            "chips.compiler.builder.retrieve_related_tests",
+            return_value=["tests/verifier/test_durability.py"],
+        ),
         patch.object(BriefBuilder, "_persist"),
     ):
-        brief = builder.build("forward evaluator governor")
+        brief = builder.build(
+            "forward evaluator governor",
+            files=["src/chips/verifier/durability.py"],
+        )
 
-    assert brief.data_sources["file_signals"].status == "not_configured"
+    assert brief.data_sources["file_signals"].status == "available"
+    assert brief.data_sources["related_tests"].status == "available"
+    assert brief.retrieved.tests == ["tests/verifier/test_durability.py"]
 
 
 def test_every_supported_status_round_trips_and_unknown_status_fails_closed() -> None:
@@ -114,7 +127,7 @@ def test_mcp_wire_retains_file_signals_source_status() -> None:
 def main() -> None:
     """Run without pytest so evaluator configuration cannot import another checkout."""
     test_absent_and_empty_file_inputs_are_not_reported_as_infrastructure_outages()
-    test_governor_short_circuit_remains_not_configured()
+    test_governor_short_circuit_preserves_selected_file_and_test_evidence()
     test_every_supported_status_round_trips_and_unknown_status_fails_closed()
     test_mcp_wire_retains_file_signals_source_status()
 

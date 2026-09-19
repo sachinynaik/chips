@@ -9,7 +9,11 @@ import subprocess
 import sys
 from typing import Any
 
-from chips.evaluation.environment import ReplayDatabaseTarget, replay_database_target
+from chips.evaluation.environment import (
+    ReplayDatabaseTarget,
+    ensure_replay_database,
+    replay_database_target,
+)
 from chips.evaluation.forward import ForwardTask
 from chips.evaluation.forward_baseline_environment import baseline_child_environment
 from chips.evaluation.runtime import ForwardTaskEvidence, ReplayRuntimeConfig
@@ -17,6 +21,7 @@ from chips.evaluation.runtime import ForwardTaskEvidence, ReplayRuntimeConfig
 
 BaselineProcessRunner = Callable[..., subprocess.CompletedProcess[str]]
 TargetFactory = Callable[[str, str], ReplayDatabaseTarget]
+TargetProvisioner = Callable[[ReplayDatabaseTarget], None]
 FreshnessChecker = Callable[[str], None]
 MigrationRunner = Callable[[str], None]
 WorktreeRevisionResolver = Callable[[Path], str]
@@ -65,6 +70,7 @@ def provision_forward_evidence_in_baseline(
     assert_fresh: FreshnessChecker,
     migrate: MigrationRunner,
     target_factory: TargetFactory = _target_factory,
+    ensure_target: TargetProvisioner = ensure_replay_database,
     run_process: BaselineProcessRunner = subprocess.run,
     resolve_worktree_revision: WorktreeRevisionResolver = _resolve_worktree_revision,
     python_executable: str = sys.executable,
@@ -76,6 +82,7 @@ def provision_forward_evidence_in_baseline(
         raise ValueError("baseline harvester daemon_kwargs must not override source identity")
 
     target = target_factory(config.database_url, task.task_id)
+    ensure_target(target)
     assert_fresh(target.url)
     migrate(target.url)
     request = {

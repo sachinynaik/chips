@@ -22,19 +22,56 @@ SnapshotRepositoryFactory = Callable[[Any], BriefSnapshotRepository]
 WorktreeRevisionResolver = Callable[[Path], str]
 
 _BASELINE_COMPILER_PROGRAM = """
+from dataclasses import asdict
 import json
 import sys
 
-from chips.mcp.server import get_context_brief
+import chips.mcp.server as server
+
+captured = None
+_original = server.BriefBuilder
+class CapturingBuilder(_original):
+    def build_and_log(self, *args, **kwargs):
+        global captured
+        captured = super().build_and_log(*args, **kwargs)
+        return captured
+server.BriefBuilder = CapturingBuilder
+
+def bundle_payload(bundle):
+    if bundle is None:
+        return None
+    def item_payload(item):
+        return {"evidence_id": item.evidence_id, "kind": item.kind, "label": item.label,
+                "text": item.text, "weight": item.weight, "constraint_kind": item.constraint_kind,
+                "target": item.target, "refs": item.refs}
+    return {"schema_version": 1, "bundle_id": str(bundle.bundle_id),
+            "constraints": [item_payload(item) for item in bundle.constraints],
+            "evidence": [item_payload(item) for item in bundle.evidence]}
 
 request = json.load(sys.stdin)
-brief = get_context_brief(
+server.get_context_brief(
     request["task"],
     scope=request["scope"],
     files=request["files"],
     tenant_id=request["tenant_id"],
 )
-sys.stdout.write(json.dumps({"brief_id": brief["brief_id"]}, sort_keys=True))
+assert captured is not None
+snapshot = {
+    "schema_version": 1, "brief_schema_version": captured.schema_version,
+    "brief_id": str(captured.brief_id), "task": captured.task, "scope": captured.scope,
+    "generated_at": captured.generated_at.isoformat(), "latency_ms": captured.latency_ms,
+    "task_kind": captured.task_kind, "retrieved": asdict(captured.retrieved),
+    "ranked_signals": [asdict(item) for item in captured.ranked_signals],
+    "hard_constraints": captured.hard_constraints, "compressed_context": captured.compressed_context,
+    "tenant_id": captured.tenant_id,
+    "data_sources": {name: {"status": value.status, "detail": value.detail,
+        "checked_at": value.checked_at.isoformat() if value.checked_at else None}
+        for name, value in captured.data_sources.items()},
+    "compression_trace": captured.compression_trace, "forbidden_edits": captured.forbidden_edits,
+    "allowed_edits": captured.allowed_edits, "governor_decision": captured.governor_decision,
+    "evidence_bundle": bundle_payload(captured.evidence_bundle),
+}
+sys.stdout.write(json.dumps({"brief_id": str(captured.brief_id), "legacy_snapshot": snapshot}, sort_keys=True))
 """
 
 
@@ -90,20 +127,32 @@ def compile_forward_brief_in_baseline(
         "files": None,
         "tenant_id": tenant_id,
     }
-    result = run_process(
-        [python_executable, "-c", _BASELINE_COMPILER_PROGRAM],
-        cwd=worktree,
-        input=json.dumps(request, sort_keys=True),
-        text=True,
-        capture_output=True,
-        check=True,
-        env=baseline_child_environment(worktree, scoped_environment, database_url=database_url),
-    )
-    brief_id = _brief_id_from_output(result.stdout)
+    try:
+        result = run_process(
+            [python_executable, "-c", _BASELINE_COMPILER_PROGRAM],
+            cwd=worktree,
+            input=json.dumps(request, sort_keys=True),
+            text=True,
+            capture_output=True,
+            check=True,
+            env=baseline_child_environment(
+                worktree,
+                scoped_environment,
+                database_url=database_url,
+                include_user_site=python_executable == sys.executable,
+            ),
+        )
+    except subprocess.CalledProcessError as error:
+        stderr = error.stderr.strip() if isinstance(error.stderr, str) else ""
+        detail = stderr or "baseline compiler produced no stderr"
+        raise RuntimeError(f"baseline compiler failed: {detail}") from error
+    brief_id, legacy_snapshot = _brief_result_from_output(result.stdout)
 
     connection = connection_factory()
     try:
         repository = repository_factory(connection)
+        if legacy_snapshot is not None:
+            repository.materialize_legacy_snapshot(brief_id, tenant_id, legacy_snapshot)
         repository.record_forward_compiler_revision(brief_id, tenant_id, task.base_revision)
         snapshot = repository.get_forward_for_tenant(brief_id, tenant_id)
     finally:
@@ -120,7 +169,7 @@ def compile_forward_brief_in_baseline(
     )
 
 
-def _brief_id_from_output(stdout: str) -> UUID:
+def _brief_result_from_output(stdout: str) -> tuple[UUID, Mapping[str, Any] | None]:
     try:
         payload = json.loads(stdout)
     except json.JSONDecodeError as error:
@@ -133,4 +182,7 @@ def _brief_id_from_output(stdout: str) -> UUID:
         raise ValueError("baseline compiler output has an invalid brief_id") from error
     if str(brief_id) != payload["brief_id"]:
         raise ValueError("baseline compiler output has a non-canonical brief_id")
-    return brief_id
+    snapshot = payload.get("legacy_snapshot")
+    if snapshot is not None and not isinstance(snapshot, Mapping):
+        raise ValueError("baseline compiler legacy_snapshot must be an object")
+    return brief_id, snapshot

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
+from pathlib import Path
+import sys
 from typing import Any
 
 from chips.evaluation.forward_execution import ChangedPathObserver
@@ -42,11 +45,23 @@ def run_verifier_durability_forward_pilot(
 ) -> ForwardPilotRun:
     """Run the durability pilot through the shared isolated-pilot lifecycle."""
 
+    python_executable = config.baseline_python_executable or sys.executable
+    pyrefly_executable = (
+        str(Path(python_executable).with_name("pyrefly.exe"))
+        if config.baseline_python_executable is not None
+        else "pyrefly"
+    )
+    plan_factory = partial(
+        make_plan,
+        python_executable=python_executable,
+        pyrefly_executable=pyrefly_executable,
+    )
+
     return run_forward_pilot(
         config,
         connection_factory=connection_factory,
         observe_changed_paths=observe_changed_paths,
-        make_plan=make_plan,
+        make_plan=plan_factory,
         make_writer=make_writer,
         make_resolver=make_resolver,
         make_session_factory=make_session_factory,

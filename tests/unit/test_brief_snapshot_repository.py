@@ -199,3 +199,22 @@ def test_record_forward_compiler_revision_is_idempotent_and_cannot_overwrite_exi
     assert "brief_snapshot IS NOT NULL" in statement
     assert params == ("a" * 40, str(brief.brief_id), "tenant-a", "a" * 40)
     connection.commit.assert_called_once()
+
+
+def test_materialize_legacy_snapshot_writes_only_a_valid_empty_snapshot() -> None:
+    brief = _brief()
+    snapshot = context_brief_to_snapshot(brief)
+    snapshot["schema_version"] = 1
+    cursor = Mock()
+    cursor.fetchone.return_value = (str(brief.brief_id),)
+    connection = Mock()
+    connection.execute.return_value = cursor
+
+    BriefSnapshotRepository(connection).materialize_legacy_snapshot(
+        brief.brief_id, "tenant-a", snapshot
+    )
+
+    statement, parameters = connection.execute.call_args.args
+    assert "brief_snapshot IS NULL" in statement
+    assert parameters[1:] == (str(brief.brief_id), "tenant-a")
+    connection.commit.assert_called_once()

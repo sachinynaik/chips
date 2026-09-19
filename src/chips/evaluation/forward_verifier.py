@@ -27,6 +27,7 @@ class ForwardVerificationPlan:
     execution_plan: VerificationExecutionPlan
     property_check_ids: tuple[str, ...] = ()
     mutation_check_ids: tuple[str, ...] = ()
+    baseline_check_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         property_ids = _validate_check_ids(
@@ -48,6 +49,13 @@ class ForwardVerificationPlan:
             )
         object.__setattr__(self, "property_check_ids", property_ids)
         object.__setattr__(self, "mutation_check_ids", mutation_ids)
+        baseline_ids = _validate_check_ids(self.baseline_check_ids, field_name="baseline_check_ids")
+        unknown_baseline = set(baseline_ids).difference(declared_test_ids)
+        if unknown_baseline:
+            raise ValueError("baseline_check_ids must name declared test commands")
+        if set(baseline_ids).intersection(combined):
+            raise ValueError("baseline checks must not be property or mutation checks")
+        object.__setattr__(self, "baseline_check_ids", baseline_ids)
 
 
 def make_task_scoped_forward_verification_plan(
@@ -57,6 +65,7 @@ def make_task_scoped_forward_verification_plan(
     pyrefly_commands: Sequence[PyreflyCommand],
     property_check_ids: Sequence[str] = (),
     mutation_check_ids: Sequence[str] = (),
+    baseline_check_ids: Sequence[str] = (),
     execution_metadata: Mapping[str, Any] | None = None,
 ) -> ForwardVerificationPlan:
     """Construct an evaluator plan without inheriting another task's scope."""
@@ -70,6 +79,7 @@ def make_task_scoped_forward_verification_plan(
         ),
         property_check_ids=tuple(property_check_ids),
         mutation_check_ids=tuple(mutation_check_ids),
+        baseline_check_ids=tuple(baseline_check_ids),
     )
 
 
@@ -79,6 +89,7 @@ def execute_forward_verification(
     worktree: Path,
     changed_paths: Sequence[str],
     artifact_writer: VerificationArtifactWriter,
+    environment: Mapping[str, str] | None = None,
     run_process: Callable[..., Any] = subprocess.run,
     execute_plan: Callable[..., VerificationResult] = execute_verification_plan,
 ) -> ForwardVerificationEvidence:
@@ -93,7 +104,7 @@ def execute_forward_verification(
         tenant_id=plan.execution_plan.tenant_id,
         paths=paths,
     )
-    runner = _worktree_runner(worktree, run_process)
+    runner = _worktree_runner(worktree, run_process, environment=environment)
     result = execute_plan(
         plan.execution_plan,
         artifact_writer=artifact_writer,
@@ -117,6 +128,7 @@ def execute_forward_baseline_preflight(
     *,
     worktree: Path,
     artifact_writer: VerificationArtifactWriter,
+    environment: Mapping[str, str] | None = None,
     run_process: Callable[..., Any] = subprocess.run,
     execute_plan: Callable[..., VerificationResult] = execute_verification_plan,
 ) -> VerificationResult:
@@ -126,20 +138,27 @@ def execute_forward_baseline_preflight(
     are expected to fail on a pre-change baseline. All ordinary regression and
     static checks must instead be accepted before a comparison is meaningful.
     """
-    excluded = {*plan.property_check_ids, *plan.mutation_check_ids}
+    allowed = set(plan.baseline_check_ids)
+    if not allowed:
+        allowed = {
+            command.check_id
+            for command in plan.execution_plan.test_commands
+            if command.check_id not in {*plan.property_check_ids, *plan.mutation_check_ids}
+        }
     preflight_plan = replace(
         plan.execution_plan,
         test_commands=tuple(
             command
             for command in plan.execution_plan.test_commands
-            if command.check_id not in excluded
+            if command.check_id in allowed
         ),
+        pyrefly_commands=(),
     )
     if not preflight_plan.test_commands:
         raise ValueError(
             "forward baseline preflight requires at least one ordinary check"
         )
-    runner = _worktree_runner(worktree, run_process)
+    runner = _worktree_runner(worktree, run_process, environment=environment)
     return execute_plan(
         preflight_plan,
         artifact_writer=artifact_writer,
@@ -189,6 +208,8 @@ def _capture_changed_paths(
 def _worktree_runner(
     worktree: Path,
     run_process: Callable[..., Any],
+    *,
+    environment: Mapping[str, str] | None = None,
 ) -> Callable[..., Any]:
     def run(command: Sequence[str], **kwargs: Any) -> Any:
         if (
@@ -205,9 +226,10 @@ def _worktree_runner(
         # ambient evaluator ``PYTHONPATH`` can otherwise mix a newer compiler
         # with an older frozen migration/test schema and invalidate a pilot.
         kwargs.pop("env", None)
-        environment = os.environ.copy()
-        environment["PYTHONPATH"] = str(worktree / "src")
-        return run_process(tuple(command), cwd=worktree, env=environment, **kwargs)
+        child_environment = os.environ.copy()
+        child_environment.update(environment or {})
+        child_environment["PYTHONPATH"] = str(worktree / "src")
+        return run_process(tuple(command), cwd=worktree, env=child_environment, **kwargs)
 
     return run
 

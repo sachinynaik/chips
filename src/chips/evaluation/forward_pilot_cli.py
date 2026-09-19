@@ -23,6 +23,7 @@ def parse_forward_pilot_args(
 
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--repository", type=Path, required=True)
+    parser.add_argument("--repository-id", required=True)
     parser.add_argument("--base-revision", required=True)
     parser.add_argument("--database-url", required=True)
     parser.add_argument("--baseline-worktree-root", type=Path, required=True)
@@ -41,9 +42,23 @@ def parse_forward_pilot_args(
         required=True,
         help="Explicit wire contract for the configured embedding endpoint.",
     )
+    parser.add_argument(
+        "--harvester-embedding-base-url",
+        default="http://localhost:11434",
+        help="Ollama-compatible endpoint used only by frozen harvester evidence capture.",
+    )
+    parser.add_argument(
+        "--harvester-embedding-model",
+        default="nomic-embed-text",
+        help="Embedding model identity used only by frozen harvester evidence capture.",
+    )
     parser.add_argument("--artifact-tenant-id", default="evaluator")
     parser.add_argument("--brief-tenant-id")
     parser.add_argument("--codex-model")
+    parser.add_argument(
+        "--baseline-python-executable",
+        help="Interpreter from the frozen baseline lockfile environment.",
+    )
     return parser.parse_args(argv)
 
 
@@ -60,7 +75,12 @@ def build_forward_pilot_config(
         repository=args.repository,
         baseline_worktree_root=args.baseline_worktree_root,
         arm_worktree_root=args.arm_worktree_root,
-        runtime_config=ReplayRuntimeConfig(database_url=args.database_url),
+        runtime_config=ReplayRuntimeConfig(
+            database_url=args.database_url,
+            repository_id=args.repository_id,
+            ollama_base_url=args.harvester_embedding_base_url,
+            ollama_model=args.harvester_embedding_model,
+        ),
         artifact_tenant_id=args.artifact_tenant_id,
         brief_tenant_id=args.brief_tenant_id,
         environment={
@@ -75,6 +95,7 @@ def build_forward_pilot_config(
         evaluator_root=args.evaluator_root,
         codex_config=CodexExecConfig(model=args.codex_model),
         evaluation_id=args.evaluation_id,
+        baseline_python_executable=args.baseline_python_executable,
         reproducibility=ForwardPilotReproducibility(
             dependency_lock_identity=args.dependency_lock_identity,
             model_config={"codex_model": args.codex_model or "default"},

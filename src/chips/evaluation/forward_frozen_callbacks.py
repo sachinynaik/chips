@@ -48,6 +48,7 @@ def make_frozen_source_callbacks(
     environment: Mapping[str, str],
     daemon_kwargs: Mapping[str, Any],
     connection_factory: ConnectionFactory,
+    baseline_python_executable: str | None = None,
     assert_fresh: FreshnessChecker = _assert_database_is_fresh,
     migrate: MigrationRunner = _migrate,
     provisioner: FrozenEvidenceProvisioner = provision_forward_evidence_in_baseline,
@@ -77,14 +78,19 @@ def make_frozen_source_callbacks(
         task: ForwardTask,
         evidence: ForwardTaskEvidence,
     ) -> PersistedBrief:
+        compiler_kwargs: dict[str, Any] = {
+            "worktree": evidence.worktree,
+            "tenant_id": tenant_id,
+            "repository_id": repository_id,
+            "database_url": evidence.target.url,
+            "environment": dict(frozen_environment),
+            "connection_factory": connection_factory,
+        }
+        if baseline_python_executable is not None:
+            compiler_kwargs["python_executable"] = baseline_python_executable
         return compiler(
             task,
-            worktree=evidence.worktree,
-            tenant_id=tenant_id,
-            repository_id=repository_id,
-            database_url=evidence.target.url,
-            environment=dict(frozen_environment),
-            connection_factory=connection_factory,
+            **compiler_kwargs,
         )
 
     return FrozenSourceCallbacks(

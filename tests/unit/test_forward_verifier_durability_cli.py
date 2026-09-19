@@ -15,6 +15,7 @@ def test_durability_cli_builds_an_explicit_task_config(tmp_path: Path) -> None:
     args = parse_args(
         [
             "--repository", str(tmp_path / "repository"),
+            "--repository-id", "21c77b12-5231-4153-a4cd-9b80ce8a7059",
             "--base-revision", "a" * 40,
             "--database-url", "postgresql://postgres@127.0.0.1/durability",
             "--baseline-worktree-root", str(tmp_path / "baselines"),

@@ -60,4 +60,5 @@ def test_durability_runner_delegates_to_the_generic_lifecycle(
 
     assert result is expected
     assert observed["config"] is config
-    assert observed["make_plan"] is runner.make_verifier_durability_forward_verification_plan
+    assert observed["make_plan"].func is runner.make_verifier_durability_forward_verification_plan
+    assert observed["make_plan"].keywords["python_executable"]

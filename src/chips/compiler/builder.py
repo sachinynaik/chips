@@ -600,56 +600,49 @@ class BriefBuilder:
                 )
             observe_governor_decision(triggered=governor.triggered)
 
-            if governor.triggered:
-                file_signals = []
-                file_signals_status = SourceStatus(
-                    status="not_configured",
-                    detail=f"governor short-circuit: {governor.reason}",
-                )
-                related_tests = []
-                related_tests_status = SourceStatus(
-                    status="not_configured",
-                    detail=f"governor short-circuit: {governor.reason}",
-                )
-                diffs = []
+            # A governor shortcut only removes broad diff retrieval. File signals and
+            # related tests are the evidence chain that makes selected paths actionable.
+            file_signals = retrieve_file_signals(
+                self._conn, effective_files, tenant_id=tenant_id
+            )
+            if not effective_files:
+                if file_selection.rejected_candidate_count:
+                    file_signals_status = SourceStatus(
+                        status="unavailable",
+                        detail=(
+                            f"{file_selection.rejected_candidate_count} inferred "
+                            "candidate paths rejected as unsafe"
+                        ),
+                    )
+                else:
+                    file_signals_status = SourceStatus(
+                        status="not_provided",
+                        detail="no caller-supplied files or inferred candidates",
+                    )
+            elif file_signals:
+                file_signals_status = SourceStatus(status="available")
             else:
-                file_signals = retrieve_file_signals(
+                file_signals_status = SourceStatus(status="unavailable")
+
+            if effective_files:
+                related_tests = retrieve_related_tests(
                     self._conn, effective_files, tenant_id=tenant_id
                 )
-                if not effective_files:
-                    if file_selection.rejected_candidate_count:
-                        file_signals_status = SourceStatus(
-                            status="unavailable",
-                            detail=(
-                                f"{file_selection.rejected_candidate_count} inferred "
-                                "candidate paths rejected as unsafe"
-                            ),
-                        )
-                    else:
-                        file_signals_status = SourceStatus(
-                            status="not_provided",
-                            detail="no caller-supplied files or inferred candidates",
-                        )
-                elif file_signals:
-                    file_signals_status = SourceStatus(status="available")
-                else:
-                    file_signals_status = SourceStatus(status="unavailable")
+                related_tests_status = SourceStatus(
+                    status="available" if related_tests else "unavailable"
+                )
+            else:
+                related_tests = []
+                related_tests_status = SourceStatus(
+                    status="not_provided",
+                    detail="no selected files for test association",
+                )
 
-                if effective_files:
-                    related_tests = retrieve_related_tests(
-                        self._conn, effective_files, tenant_id=tenant_id
-                    )
-                    related_tests_status = SourceStatus(
-                        status="available" if related_tests else "unavailable"
-                    )
-                else:
-                    related_tests = []
-                    related_tests_status = SourceStatus(
-                        status="not_provided",
-                        detail="no selected files for test association",
-                    )
-
-                diffs = retrieve_diffs(self._conn, scope=scope, tenant_id=tenant_id)
+            diffs = (
+                []
+                if governor.triggered
+                else retrieve_diffs(self._conn, scope=scope, tenant_id=tenant_id)
+            )
 
             if retrieve_span is not None:
                 retrieve_span.set_attribute(ATTR_RETRIEVER_MEMORY_COUNT, len(memories))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import re
 from typing import Any, Mapping
 from uuid import UUID
@@ -126,6 +127,30 @@ class BriefSnapshotRepository:
             raise BriefSnapshotUnavailableError(
                 "forward compiler provenance cannot be recorded for this persisted brief"
             )
+        self._connection.commit()
+
+    def materialize_legacy_snapshot(
+        self, brief_id: UUID, tenant_id: str | None, snapshot: Mapping[str, Any]
+    ) -> None:
+        """Persist an evaluator-derived v1 snapshot from an actual frozen brief."""
+        brief = self._decode_for_tenant(snapshot, brief_id, tenant_id)
+        if brief.brief_id != brief_id:
+            raise BriefSnapshotUnavailableError("legacy snapshot has mismatched brief identity")
+        if tenant_id is None:
+            statement = (
+                "UPDATE cortex_briefs SET brief_snapshot = %s::jsonb "
+                "WHERE brief_id = %s AND tenant_id IS NULL AND brief_snapshot IS NULL RETURNING brief_id"
+            )
+            parameters = (json.dumps(snapshot, sort_keys=True), str(brief_id))
+        else:
+            statement = (
+                "UPDATE cortex_briefs SET brief_snapshot = %s::jsonb "
+                "WHERE brief_id = %s AND tenant_id = %s AND brief_snapshot IS NULL RETURNING brief_id"
+            )
+            parameters = (json.dumps(snapshot, sort_keys=True), str(brief_id), tenant_id)
+        row = self._connection.execute(statement, parameters).fetchone()
+        if row is None:
+            raise BriefSnapshotUnavailableError("legacy snapshot cannot be materialized for persisted brief")
         self._connection.commit()
 
     @staticmethod

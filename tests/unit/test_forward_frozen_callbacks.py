@@ -55,6 +55,7 @@ def test_callbacks_bind_baseline_harvest_and_compiler_to_the_same_evidence_targe
         environment={"CHIPS_EMBEDDING_PROVIDER": "e5"},
         daemon_kwargs={"poll_interval": 60},
         connection_factory=cast(Any, object()),
+        baseline_python_executable="frozen-python",
         provisioner=provisioner,
         compiler=compiler,
     )
@@ -89,6 +90,7 @@ def test_callbacks_bind_baseline_harvest_and_compiler_to_the_same_evidence_targe
                 "database_url": target.url,
                 "environment": {"CHIPS_EMBEDDING_PROVIDER": "e5"},
                 "connection_factory": callbacks.connection_factory,
+                "python_executable": "frozen-python",
             },
         ),
     ]

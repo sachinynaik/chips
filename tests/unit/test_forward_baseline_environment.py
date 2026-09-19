@@ -30,3 +30,15 @@ def test_child_environment_preserves_runtime_variables_but_rejects_ambient_chips
         f"{tmp_path / 'baseline' / 'src'}{os.pathsep}"
         f"{site.getusersitepackages()}{os.pathsep}explicit"
     )
+
+
+def test_child_environment_can_exclude_user_site_for_frozen_interpreter(tmp_path: Path) -> None:
+    result = baseline_child_environment(
+        tmp_path / "baseline",
+        {},
+        database_url="postgresql://evidence/chips",
+        base_environment={"PATH": "runtime-path"},
+        include_user_site=False,
+    )
+
+    assert result["PYTHONPATH"] == str(tmp_path / "baseline" / "src")

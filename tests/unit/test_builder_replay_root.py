@@ -152,7 +152,7 @@ def test_retrieve_surfaces_rejected_inferred_candidates_as_unavailable():
     assert retrieval.file_signals_status.detail == "3 inferred candidate paths rejected as unsafe"
 
 
-def test_triggered_governor_retains_structural_retrieval_for_memory_candidates(tmp_path):
+def test_triggered_governor_retains_file_and_test_evidence_for_memory_candidates(tmp_path):
     builder = object.__new__(BriefBuilder)
     builder._conn = MagicMock()
     governor = SimpleNamespace(
@@ -172,7 +172,11 @@ def test_triggered_governor_retains_structural_retrieval_for_memory_candidates(t
             return_value=["src/auth.py"],
         ) as candidates,
         patch("chips.compiler.builder.governor_evaluate", return_value=governor),
-        patch("chips.compiler.builder.retrieve_file_signals") as file_signals,
+        patch("chips.compiler.builder.retrieve_file_signals", return_value=[]) as file_signals,
+        patch(
+            "chips.compiler.builder.retrieve_related_tests",
+            return_value=["tests/test_auth.py"],
+        ) as related_tests,
         patch("chips.compiler.builder.retrieve_diffs") as diffs,
         patch(
             "chips.compiler.builder.retrieve_structural", return_value=structural_items
@@ -185,9 +189,11 @@ def test_triggered_governor_retains_structural_retrieval_for_memory_candidates(t
 
     candidates.assert_called_once()
     structural.assert_called_once_with(["src/auth.py"], base_path=tmp_path)
-    file_signals.assert_not_called()
+    file_signals.assert_called_once_with(builder._conn, ["src/auth.py"], tenant_id=None)
+    related_tests.assert_called_once_with(builder._conn, ["src/auth.py"], tenant_id=None)
     diffs.assert_not_called()
     assert result.structural_items == structural_items
+    assert result.related_tests == ["tests/test_auth.py"]
 
 
 def test_triggered_governor_reenables_secondary_sources_when_task_anchors_are_uncovered(
@@ -304,7 +310,8 @@ def test_triggered_governor_augments_structural_retrieval_with_task_anchor_files
         ),
         patch("chips.compiler.builder.resolve_task_anchor_files", return_value=anchors),
         patch("chips.compiler.builder.governor_evaluate", return_value=governor),
-        patch("chips.compiler.builder.retrieve_file_signals") as file_signals,
+        patch("chips.compiler.builder.retrieve_file_signals", return_value=[]) as file_signals,
+        patch("chips.compiler.builder.retrieve_related_tests", return_value=[]) as related_tests,
         patch("chips.compiler.builder.retrieve_diffs") as diffs,
         patch(
             "chips.compiler.builder.retrieve_structural",
@@ -326,7 +333,16 @@ def test_triggered_governor_augments_structural_retrieval_with_task_anchor_files
         anchor_names=["get_harvester_health"],
         base_path=tmp_path,
     )
-    file_signals.assert_not_called()
+    file_signals.assert_called_once_with(
+        builder._conn,
+        ["src/chips/harvester/daemon.py", "src/chips/mcp/tools/health.py"],
+        tenant_id=None,
+    )
+    related_tests.assert_called_once_with(
+        builder._conn,
+        ["src/chips/harvester/daemon.py", "src/chips/mcp/tools/health.py"],
+        tenant_id=None,
+    )
     diffs.assert_not_called()
 
 

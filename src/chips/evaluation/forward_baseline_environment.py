@@ -14,6 +14,7 @@ def baseline_child_environment(
     *,
     database_url: str,
     base_environment: Mapping[str, str] | None = None,
+    include_user_site: bool = True,
 ) -> dict[str, str]:
     """Bind a baseline child to its source tree and task-scoped evidence database."""
     inherited_environment = os.environ if base_environment is None else base_environment
@@ -24,9 +25,15 @@ def baseline_child_environment(
     }
     source_path = str(worktree / "src")
     existing_pythonpath = environment.get("PYTHONPATH", "")
-    # The frozen checkout supplies CHIPS source; the evaluator supplies installed dependencies.
+    # A custom frozen interpreter supplies dependencies from its own venv, not user site.
     pythonpath = os.pathsep.join(
-        path for path in (source_path, site.getusersitepackages(), existing_pythonpath) if path
+        path
+        for path in (
+            source_path,
+            site.getusersitepackages() if include_user_site else "",
+            existing_pythonpath,
+        )
+        if path
     )
     return {
         **child_environment,

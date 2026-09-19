@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 import site
-from subprocess import CompletedProcess
+from subprocess import CalledProcessError, CompletedProcess
 import sys
 from typing import Any
 from unittest.mock import Mock
@@ -150,3 +150,24 @@ def test_compiler_rejects_malformed_baseline_output_before_recording_provenance(
 
     repository.record_forward_compiler_revision.assert_not_called()
     connection.close.assert_not_called()
+
+
+def test_compiler_surfaces_baseline_child_stderr(tmp_path: Path) -> None:
+    task = _task()
+
+    def run_process(command, **kwargs):
+        raise CalledProcessError(1, command, output="", stderr="baseline failure detail")
+
+    with pytest.raises(RuntimeError, match="baseline failure detail"):
+        compile_forward_brief_in_baseline(
+            task,
+            worktree=tmp_path / "baseline",
+            tenant_id="tenant-a",
+            repository_id="81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa",
+            database_url="postgresql://evidence/chips",
+            environment={},
+            connection_factory=Mock(),
+            repository_factory=Mock(),
+            run_process=run_process,
+            resolve_worktree_revision=lambda path: task.base_revision,
+        )

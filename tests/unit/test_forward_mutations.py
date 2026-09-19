@@ -13,7 +13,7 @@ from chips.evaluation.forward_mutations import (
 def test_file_signal_contract_declares_all_precommitted_mutations() -> None:
     assert [mutation.mutation_id for mutation in file_signal_contract_mutations()] == [
         "no-candidate-status",
-        "governor-status",
+            "governor-file-signal-omission",
         "mcp-file-signals-omission",
         "snapshot-unknown-status-coercion",
     ]

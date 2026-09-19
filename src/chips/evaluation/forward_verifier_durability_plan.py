@@ -107,6 +107,7 @@ def make_verifier_durability_forward_verification_plan(
         ),
         property_check_ids=(VERIFIER_DURABILITY_PROPERTY_CHECK_ID,),
         mutation_check_ids=(VERIFIER_DURABILITY_MUTATION_CHECK_ID,),
+        baseline_check_ids=(VERIFIER_DURABILITY_FULL_SUITE_CHECK_ID,),
         execution_metadata={
             "evaluator": "forward-verifier-durability-v1",
             "property_contract": "external",

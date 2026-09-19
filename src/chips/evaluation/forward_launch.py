@@ -38,6 +38,7 @@ def make_evaluator_session_factory(
     artifact_writer: VerificationArtifactWriter,
     create_session: ForwardSessionCreator = create_codex_forward_arm_session,
     execute_verification: ForwardVerifierExecutor = execute_forward_verification,
+    verification_environment: Mapping[str, str] | None = None,
 ) -> ForwardArmSessionFactory:
     """Give every fresh Codex arm the same evaluator-owned verification closure."""
 
@@ -76,11 +77,16 @@ def make_evaluator_session_factory(
         return artifact_id
 
     def verify(worktree: Path, changed_paths: tuple[str, ...]) -> Any:
+        verification_kwargs: dict[str, Any] = {
+            "worktree": worktree,
+            "changed_paths": changed_paths,
+            "artifact_writer": artifact_writer,
+        }
+        if verification_environment is not None:
+            verification_kwargs["environment"] = verification_environment
         return execute_verification(
             verification_plan,
-            worktree=worktree,
-            changed_paths=changed_paths,
-            artifact_writer=artifact_writer,
+            **verification_kwargs,
         )
 
     def create(request: ForwardArmRequest) -> ForwardArmSession:
@@ -106,16 +112,30 @@ def run_frozen_forward_pilot(
     pre_dispatch: Callable[..., None] | None = None,
     dispatch_pilot: ForwardPilotDispatcher | None = None,
     run_orchestration: ForwardPilotOrchestrator = run_clean_forward_pilot,
+    baseline_python_executable: str | None = None,
 ) -> CleanForwardPilotRun:
     """Run orchestration with evidence and treatment compilation fixed to baseline source."""
     if runtime_config.repository_id is None:
         raise ValueError("forward pilot requires an explicit repository_id")
+    frozen_daemon_kwargs = {
+        "ollama_base_url": runtime_config.ollama_base_url,
+        "ollama_model": runtime_config.ollama_model,
+        **daemon_kwargs,
+    }
+    frozen_environment = {
+        **environment,
+        # Historical baselines only know the Ollama contract. The evaluator
+        # adapts that contract to SIE without changing frozen source.
+        "OLLAMA_BASE_URL": runtime_config.ollama_base_url,
+        "OLLAMA_MODEL": runtime_config.ollama_model,
+    }
     callbacks = make_frozen_source_callbacks(
         tenant_id=tenant_id,
         repository_id=runtime_config.repository_id,
-        environment=environment,
-        daemon_kwargs=daemon_kwargs,
+        environment=frozen_environment,
+        daemon_kwargs=frozen_daemon_kwargs,
         connection_factory=connection_factory,
+        baseline_python_executable=baseline_python_executable,
     )
     kwargs: dict[str, Any] = {
         "repository": repository,
