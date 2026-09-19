@@ -575,10 +575,17 @@ class BriefBuilder:
             structural_items: list[dict] = []
             if effective_files:
                 try:
-                    structural_kwargs: dict[str, object] = {"base_path": repo_root}
                     if task_anchor_names:
-                        structural_kwargs["anchor_names"] = task_anchor_names
-                    structural_items = retrieve_structural(effective_files, **structural_kwargs)
+                        structural_items = retrieve_structural(
+                            effective_files,
+                            base_path=repo_root,
+                            anchor_names=task_anchor_names,
+                        )
+                    else:
+                        structural_items = retrieve_structural(
+                            effective_files,
+                            base_path=repo_root,
+                        )
                     observe_structural_retrieval(status="success")
                 except Exception as exc:
                     logger.warning("structural retrieval failed: %s", exc)
