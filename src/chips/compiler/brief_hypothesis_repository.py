@@ -20,9 +20,37 @@ class BriefHypothesisRepository:
         tenant_id: str | None,
         ranked_hypotheses: list[dict],
     ) -> None:
-        self._conn.execute(
-            "DELETE FROM cortex_brief_hypotheses WHERE brief_id = %s",
+        # V5: the brief must belong to the caller's tenant (strict isolation).
+        if tenant_id is None:
+            owned = self._conn.execute(
+                "SELECT 1 FROM cortex_briefs WHERE brief_id = %s AND tenant_id IS NULL",
+                (str(brief_id),),
+            ).fetchone()
+        else:
+            owned = self._conn.execute(
+                "SELECT 1 FROM cortex_briefs WHERE brief_id = %s AND tenant_id = %s",
+                (str(brief_id), tenant_id),
+            ).fetchone()
+        if owned is None:
+            raise ValueError("brief not found for tenant")
+        # A hypothesis an outcome already cites is evidence; never rewrite it.
+        cited = self._conn.execute(
+            """
+            SELECT 1
+            FROM cortex_brief_hypotheses h
+            JOIN cortex_brief_outcomes o
+              ON o.brief_id = h.brief_id
+             AND h.hypothesis_id IN (o.accepted_hypothesis_id, o.rejected_hypothesis_id)
+            WHERE h.brief_id = %s
+            LIMIT 1
+            """,
             (str(brief_id),),
+        ).fetchone()
+        if cited is not None:
+            raise ValueError("hypotheses for this brief are already cited by an outcome")
+        self._conn.execute(
+            "DELETE FROM cortex_brief_hypotheses WHERE brief_id = %s AND tenant_id IS NOT DISTINCT FROM %s",
+            (str(brief_id), tenant_id),
         )
         for hypothesis in ranked_hypotheses:
             self._conn.execute(

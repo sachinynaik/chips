@@ -5,9 +5,11 @@ from uuid import UUID
 
 import psycopg
 
+from chips.compiler.brief_evidence_bundle_repository import BriefEvidenceBundleRepository
 from chips.compiler.brief_hypothesis_repository import BriefHypothesisRepository
 from chips.compiler.constraint_candidate_repository import ConstraintCandidateRepository
 from chips.compiler.constraint_repository import ConstraintRepository
+from chips.compiler.evidence_bundle_persistence import evidence_bundle_to_payload
 from chips.compiler.hypothesis import rank_hypotheses
 from chips.compiler.models import ConstraintCandidate, EvidenceBundle, EvidenceItem, Hypothesis
 from chips.mcp.tools.review_queue import (
@@ -165,6 +167,13 @@ def submit_hypotheses(
 
     queue_repo = ConstraintCandidateRepository(conn) if conn is not None else None
     if conn is not None:
+        # V5: rank and persist only against the brief's own evidence. A brief
+        # without a persisted bundle (legacy) is still tenant-checked on write.
+        persisted = BriefEvidenceBundleRepository(conn).get_for_brief(
+            bundle.bundle_id, tenant_id=tenant_id
+        )
+        if persisted is not None and evidence_bundle_to_payload(persisted) != evidence_bundle_to_payload(bundle):
+            raise ValueError("evidence bundle does not match the brief's persisted evidence bundle")
         BriefHypothesisRepository(conn).replace_for_brief(
             brief_id=bundle.bundle_id,
             tenant_id=tenant_id,

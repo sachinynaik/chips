@@ -173,6 +173,11 @@ def test_submit_hypotheses_persists_ranked_hypotheses_when_conn_present(monkeypa
         "chips.mcp.tools.hypotheses.BriefHypothesisRepository",
         FakeBriefHypothesisRepo,
     )
+    # Legacy brief without a persisted bundle: the wire bundle is used as sent.
+    monkeypatch.setattr(
+        "chips.mcp.tools.hypotheses.BriefEvidenceBundleRepository",
+        lambda conn: MagicMock(get_for_brief=lambda *a, **k: None),
+    )
 
     bundle = _bundle_wire()
     result = submit_hypotheses(
@@ -642,3 +647,61 @@ def test_review_constraint_candidate_does_not_promote_non_pending_candidate(monk
     }
     conn.commit.assert_not_called()
     conn.rollback.assert_not_called()
+
+
+# ── V5: a wire bundle must match the brief's persisted bundle ────────────────
+
+def test_submit_hypotheses_rejects_a_bundle_that_differs_from_the_persisted_one(monkeypatch):
+    import pytest
+    from chips.mcp.tools import hypotheses as tool
+
+    wire = _bundle_wire()
+    persisted = tool._evidence_bundle_from_wire({**wire, "evidence": []})
+
+    class FakeBundles:
+        def __init__(self, conn):
+            pass
+
+        def get_for_brief(self, brief_id, *, tenant_id=None):
+            assert tenant_id == "tenant-x"
+            return persisted
+
+    replaced: list = []
+    monkeypatch.setattr(tool, "BriefEvidenceBundleRepository", FakeBundles)
+    monkeypatch.setattr(
+        tool, "BriefHypothesisRepository",
+        lambda conn: MagicMock(replace_for_brief=lambda **kw: replaced.append(kw)),
+    )
+    with pytest.raises(ValueError, match="does not match the brief's persisted evidence bundle"):
+        submit_hypotheses(
+            evidence_bundle=wire, hypotheses=[_hypothesis("h1")], tenant_id="tenant-x",
+            conn=MagicMock(),
+        )
+    assert replaced == []
+
+
+def test_submit_hypotheses_accepts_the_persisted_bundle(monkeypatch):
+    from chips.mcp.tools import hypotheses as tool
+
+    wire = _bundle_wire()
+    persisted = tool._evidence_bundle_from_wire(wire)
+
+    class FakeBundles:
+        def __init__(self, conn):
+            pass
+
+        def get_for_brief(self, brief_id, *, tenant_id=None):
+            return persisted
+
+    replaced: list = []
+    monkeypatch.setattr(tool, "BriefEvidenceBundleRepository", FakeBundles)
+    monkeypatch.setattr(
+        tool, "BriefHypothesisRepository",
+        lambda conn: MagicMock(replace_for_brief=lambda **kw: replaced.append(kw)),
+    )
+    monkeypatch.setattr(tool, "ConstraintCandidateRepository", lambda conn: MagicMock())
+    submit_hypotheses(
+        evidence_bundle=wire, hypotheses=[_hypothesis("h1")], tenant_id="tenant-x",
+        conn=MagicMock(),
+    )
+    assert len(replaced) == 1
