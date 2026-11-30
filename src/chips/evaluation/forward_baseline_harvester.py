@@ -112,6 +112,8 @@ def provision_forward_evidence_in_baseline(
             [python_executable, "-c", _BASELINE_HARVESTER_PROGRAM],
             cwd=worktree,
             input=json.dumps(request, sort_keys=True),
+            # E8: a full backfill embeds many commits; bound it, never unbounded.
+            timeout=2 * 60 * 60,
             text=True,
             capture_output=True,
             check=True,

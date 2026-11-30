@@ -61,8 +61,11 @@ def test_compiler_uses_baseline_cwd_then_records_and_resolves_observed_provenanc
     )
     connection = Mock()
 
+    timeouts: list[object] = []
+
     def run_process(command, **kwargs):
         commands.append((tuple(command), kwargs["cwd"], json.loads(kwargs["input"]), kwargs["env"]))
+        timeouts.append(kwargs.get("timeout"))
         return CompletedProcess(command, 0, stdout=json.dumps({"brief_id": str(brief_id)}), stderr="")
 
     persisted = compile_forward_brief_in_baseline(
@@ -85,6 +88,7 @@ def test_compiler_uses_baseline_cwd_then_records_and_resolves_observed_provenanc
     assert persisted.task is task
     assert persisted.brief is brief
     assert persisted.compiler_revision == task.base_revision
+    assert timeouts == [15 * 60]  # E8: a hung embedding endpoint cannot hang the pilot
     assert commands[0][0][:2] == (sys.executable, "-c")
     assert commands[0][1] == tmp_path / "baseline"
     assert commands[0][2] == {"task": task.task_text, "scope": None, "files": None, "tenant_id": "tenant-a"}

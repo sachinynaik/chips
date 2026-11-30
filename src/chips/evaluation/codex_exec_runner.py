@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
@@ -139,20 +140,59 @@ def parse_codex_jsonl(
 def _run_codex_process(
     command: list[str], prompt: str, cwd: Path, *, timeout_seconds: float = 600.0
 ) -> CodexProcessOutput:
+    """Run one agent turn, killing the whole process tree on expiry (E6).
+
+    ``subprocess.run(timeout=...)`` kills only the direct child, which on
+    Windows is the ``codex.cmd`` shim; the node process keeps the pipes open
+    and the run blocks. The tree is killed instead, and the final read is
+    itself bounded.
+    """
     # E5: the agent never inherits CHIPS or evaluator database settings.
     environment = agent_environment()
+    process = subprocess.Popen(
+        [*command, "-"],
+        cwd=cwd,
+        env=environment,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
     try:
-        completed = subprocess.run(
-            [*command, "-"], check=False, cwd=cwd, input=prompt, capture_output=True,
-            text=True, encoding="utf-8", env=environment, timeout=timeout_seconds,
-        )
+        stdout, _stderr = process.communicate(prompt, timeout=timeout_seconds)
     except subprocess.TimeoutExpired as error:
-        partial = error.output.decode(errors="replace") if isinstance(error.output, bytes) else error.output or ""
+        partial = _text(error.output)
+        _kill_process_tree(process)
+        try:
+            stdout, _stderr = process.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            # A process outside the killed tree still holds the pipes.
+            stdout = partial
         return CodexProcessOutput(
-            stdout=f"{partial}\n[evaluator] codex timed out after {timeout_seconds} seconds",
+            stdout=f"{stdout or partial}\n[evaluator] codex timed out after {timeout_seconds} seconds",
             returncode=124,
         )
-    return CodexProcessOutput(stdout=completed.stdout, returncode=completed.returncode)
+    return CodexProcessOutput(stdout=stdout, returncode=process.returncode)
+
+
+def _text(value: object) -> str:
+    if isinstance(value, bytes):
+        return value.decode(errors="replace")
+    return value if isinstance(value, str) else ""
+
+
+def _kill_process_tree(process: subprocess.Popen[str]) -> None:
+    if sys.platform == "win32" and process.poll() is None:
+        subprocess.run(
+            ["taskkill.exe", "/F", "/T", "/PID", str(process.pid)],
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    if process.poll() is None:
+        process.kill()
 
 
 def _command_for(config: CodexExecConfig) -> list[str]:

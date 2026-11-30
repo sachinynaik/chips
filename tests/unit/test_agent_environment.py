@@ -56,24 +56,16 @@ def test_unreadable_codex_config_fails_closed(tmp_path):
 
 
 def test_codex_runners_use_the_filtered_environment(monkeypatch):
-    import subprocess
-
     from chips.evaluation import codex_exec_runner, forward_fail_fast
 
     monkeypatch.setenv("CHIPS_DB_URL", "postgresql://leak")
     seen: list[dict] = []
 
-    def fake_run(*args, **kwargs):
-        seen.append(kwargs["env"])
-        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(codex_exec_runner.subprocess, "run", fake_run)
-    codex_exec_runner._run_codex_process(["codex"], "p", Path("."))
-
     class FakePopen:
         def __init__(self, *args, **kwargs):
             seen.append(kwargs["env"])
             self.returncode = 0
+            self.pid = 1
 
         def communicate(self, *args, **kwargs):
             return "", ""
@@ -81,7 +73,8 @@ def test_codex_runners_use_the_filtered_environment(monkeypatch):
         def poll(self):
             return 0
 
-    monkeypatch.setattr(forward_fail_fast.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(codex_exec_runner.subprocess, "Popen", FakePopen)
+    codex_exec_runner._run_codex_process(["codex"], "p", Path("."))
     forward_fail_fast.run_bounded_process(["codex"], "p", Path("."), timeout_seconds=5)
 
     assert len(seen) == 2

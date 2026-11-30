@@ -281,3 +281,34 @@ def test_program_reports_an_unscoped_harvest_for_a_pre_scope_baseline():
         "repository_scope": {"repository_id": "rid", "tenant_id": None},
     }, build_daemon)
     assert out == {"harvested_count": 2, "repository_scoped": False}
+
+
+def test_harvester_subprocess_is_bounded(tmp_path: Path) -> None:
+    """E8: the frozen baseline harvest cannot run forever."""
+    task = _task()
+    target = ReplayDatabaseTarget(
+        url="postgresql://example/chips_replay_forward",
+        database_name="chips_replay_forward",
+        task_id=task.task_id,
+    )
+    timeouts: list[object] = []
+
+    def run_process(command, **kwargs):
+        timeouts.append(kwargs.get("timeout"))
+        return CompletedProcess(command, 0, stdout=json.dumps({"harvested_count": 1}), stderr="")
+
+    provision_forward_evidence_in_baseline(
+        task,
+        worktree=tmp_path / "baseline",
+        config=ReplayRuntimeConfig(database_url="postgresql://example/chips", backfill_limit=5),
+        environment={},
+        daemon_kwargs={},
+        target_factory=lambda database_url, task_id: target,
+        ensure_target=lambda created: None,
+        assert_fresh=lambda url: None,
+        migrate=lambda url: None,
+        run_process=run_process,
+        resolve_worktree_revision=lambda path: task.base_revision,
+    )
+
+    assert timeouts == [2 * 60 * 60]

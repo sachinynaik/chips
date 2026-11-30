@@ -1394,3 +1394,19 @@ def test_changed_path_observer_counts_files_the_agent_committed(tmp_path: Path) 
     (worktree / "created.py").write_text("new\n", encoding="utf-8")
 
     assert _observe_changed_paths(worktree, base) == ("committed.py", "created.py")
+
+
+def test_git_log_candidate_read_is_bounded(monkeypatch) -> None:
+    """E8: reading the candidate inventory cannot hang the evaluator."""
+    from chips.evaluation import git_candidates
+
+    seen: list[object] = []
+
+    def fake_run(args, **kwargs):
+        seen.append(kwargs.get("timeout"))
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(git_candidates.subprocess, "run", fake_run)
+    git_candidates.read_git_log_candidates(Path("."), limit=5)
+
+    assert seen == [120]

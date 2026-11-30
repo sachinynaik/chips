@@ -57,5 +57,6 @@ def read_git_log_candidates(repository: Path, *, limit: int) -> tuple[ReplayCand
         check=True,
         capture_output=True,
         text=True,
+        timeout=120,  # E8
     )
     return parse_git_log_candidates(result.stdout)

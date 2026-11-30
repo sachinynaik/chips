@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from chips.evaluation.agent_environment import agent_environment
 from chips.evaluation.codex_exec_runner import (
     CodexExecConfig,
     CodexProcessOutput,
+    _run_codex_process,
     create_codex_forward_arm_session,
 )
 from chips.evaluation.forward_execution import (
@@ -34,38 +31,12 @@ class ForwardPilotEarlyStop(RuntimeError):
 def run_bounded_process(
     command: list[str], prompt: str, cwd: Path, *, timeout_seconds: float
 ) -> CodexProcessOutput:
-    """Enforce an arm cap and kill the exact Windows subprocess tree on expiry."""
-    # E5: the agent never inherits CHIPS or evaluator database settings.
-    environment = agent_environment()
-    process = subprocess.Popen(
-        [*command, "-"],
-        cwd=cwd,
-        env=environment,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    started = time.monotonic()
-    try:
-        stdout, _stderr = process.communicate(prompt, timeout=timeout_seconds)
-    except subprocess.TimeoutExpired:
-        if sys.platform == "win32" and process.poll() is None:
-            subprocess.run(
-                ["taskkill.exe", "/F", "/T", "/PID", str(process.pid)],
-                capture_output=True,
-                check=False,
-                timeout=10,
-            )
-        if process.poll() is None:
-            process.kill()
-        stdout, _stderr = process.communicate(timeout=10)
-        return CodexProcessOutput(stdout=stdout, returncode=124)
-    if time.monotonic() - started > timeout_seconds:
-        return CodexProcessOutput(stdout=stdout, returncode=124)
-    return CodexProcessOutput(stdout=stdout, returncode=process.returncode)
+    """Enforce an arm cap and kill the whole process tree on expiry.
+
+    One implementation for both runners (E6): the shared Codex runner owns
+    the tree kill and the bounded final read.
+    """
+    return _run_codex_process(command, prompt, cwd, timeout_seconds=timeout_seconds)
 
 
 def _create_bounded_session(

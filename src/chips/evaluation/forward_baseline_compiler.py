@@ -135,6 +135,8 @@ def compile_forward_brief_in_baseline(
             [python_executable, "-c", _BASELINE_COMPILER_PROGRAM],
             cwd=worktree,
             input=json.dumps(request, sort_keys=True),
+            # E8: a hung embedding endpoint must not hang the pilot.
+            timeout=15 * 60,
             text=True,
             capture_output=True,
             check=True,

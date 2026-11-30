@@ -277,35 +277,86 @@ def test_factory_rejects_task_or_worktree_substitution() -> None:
         session.run(ForwardAgentInput(task=task, worktree=Path("other-worktree"), brief=None))
 
 
+class _FakePopen:
+    """Records Popen arguments; communicate() follows a scripted list of outcomes."""
+
+    instances: list["_FakePopen"] = []
+    script: list[object] = []
+
+    def __init__(self, args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
+        self.pid = 4321
+        self.returncode = None
+        self.killed = False
+        _FakePopen.instances.append(self)
+
+    def communicate(self, input=None, timeout=None):
+        outcome = _FakePopen.script.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        self.returncode = 0 if self.returncode is None else self.returncode
+        return outcome, ""
+
+    def poll(self):
+        return None if not self.killed else -9
+
+    def kill(self):
+        self.killed = True
+        self.returncode = -9
+
+
+def _install_popen(monkeypatch, script):
+    _FakePopen.instances = []
+    _FakePopen.script = list(script)
+    monkeypatch.setattr("chips.evaluation.codex_exec_runner.subprocess.Popen", _FakePopen)
+    taskkills: list = []
+    monkeypatch.setattr(
+        "chips.evaluation.codex_exec_runner.subprocess.run",
+        lambda args, **kwargs: taskkills.append(args) or SimpleNamespace(returncode=0),
+    )
+    return taskkills
+
+
 def test_process_uses_platform_default_and_sets_live_g2s2_parent(monkeypatch) -> None:
-    captured: dict = {}
-
-    def fake_run(*args, **kwargs):
-        captured.update(kwargs)
-        captured["args"] = args
-        return SimpleNamespace(stdout="", returncode=0)
-
     monkeypatch.delenv("G2S2_CLI_PID", raising=False)
-    monkeypatch.setattr("chips.evaluation.codex_exec_runner.subprocess.run", fake_run)
+    _install_popen(monkeypatch, ["out"])
 
-    _run_codex_process([*CodexExecConfig().command, "--json"], "task", Path("repo"))
+    output = _run_codex_process([*CodexExecConfig().command, "--json"], "task", Path("repo"))
 
+    process = _FakePopen.instances[0]
     expected = "codex.cmd" if os.name == "nt" else "codex"
-    assert captured["args"][0][0] == expected
-    assert captured["env"]["G2S2_CLI_PID"] == str(os.getpid())
-    assert captured["timeout"] == 600.0
+    assert process.args[0] == expected
+    assert process.kwargs["env"]["G2S2_CLI_PID"] == str(os.getpid())
+    assert (output.stdout, output.returncode) == ("out", 0)
 
 
 def test_process_records_a_timeout_as_an_incomplete_agent_run(monkeypatch) -> None:
-    def fake_run(*args, **kwargs):
-        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"], output="partial output")
-
-    monkeypatch.setattr("chips.evaluation.codex_exec_runner.subprocess.run", fake_run)
+    taskkills = _install_popen(
+        monkeypatch, [subprocess.TimeoutExpired(["codex"], 12.0, output="partial output"), "partial output"],
+    )
 
     output = _run_codex_process(["codex", "exec"], "task", Path("repo"), timeout_seconds=12.0)
 
     assert output.returncode == 124
     assert "timed out after 12.0 seconds" in output.stdout
+    assert "partial output" in output.stdout
+    if os.name == "nt":  # E6: the whole tree, not only the codex.cmd shim
+        assert taskkills == [["taskkill.exe", "/F", "/T", "/PID", "4321"]]
+    assert _FakePopen.instances[0].killed is True
+
+
+def test_process_does_not_hang_when_a_grandchild_keeps_the_pipes_open(monkeypatch) -> None:
+    _install_popen(
+        monkeypatch,
+        [subprocess.TimeoutExpired(["codex"], 5.0, output="early"),
+         subprocess.TimeoutExpired(["codex"], 10.0)],
+    )
+
+    output = _run_codex_process(["codex", "exec"], "task", Path("repo"), timeout_seconds=5.0)
+
+    assert output.returncode == 124
+    assert "early" in output.stdout
 
 
 @pytest.mark.parametrize("timeout_seconds", [0, -1])
@@ -315,15 +366,9 @@ def test_config_rejects_nonpositive_arm_timeout(timeout_seconds: float) -> None:
 
 
 def test_process_preserves_caller_g2s2_parent(monkeypatch) -> None:
-    captured: dict = {}
-
-    def fake_run(*args, **kwargs):
-        captured.update(kwargs)
-        return SimpleNamespace(stdout="", returncode=0)
-
     monkeypatch.setenv("G2S2_CLI_PID", "caller-owned")
-    monkeypatch.setattr("chips.evaluation.codex_exec_runner.subprocess.run", fake_run)
+    _install_popen(monkeypatch, [""])
 
     _run_codex_process(["codex", "exec"], "task", Path("repo"))
 
-    assert captured["env"]["G2S2_CLI_PID"] == "caller-owned"
+    assert _FakePopen.instances[0].kwargs["env"]["G2S2_CLI_PID"] == "caller-owned"
