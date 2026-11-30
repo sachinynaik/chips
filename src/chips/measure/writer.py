@@ -48,7 +48,7 @@ _SECRETS = re.compile(
     r"sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*KEY"
     r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|xox[baprs]-[A-Za-z0-9-]{10,}"
 )
-_IDENTIFIER = re.compile(r"[A-Za-z0-9._:+\-/]{1,200}")
+_IDENTIFIER = re.compile(r"[A-Za-z0-9._:+\-/@]{1,200}")
 
 
 def _check_value(field: str, value: Any) -> None:
