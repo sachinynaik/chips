@@ -27,6 +27,7 @@ MigrationRunner = Callable[[str], None]
 WorktreeRevisionResolver = Callable[[Path], str]
 
 _BASELINE_HARVESTER_PROGRAM = """
+import inspect
 import json
 import sys
 
@@ -37,9 +38,18 @@ daemon_kwargs = dict(request)
 database_url = daemon_kwargs.pop("database_url")
 repo_path = daemon_kwargs.pop("repo_path")
 backfill_limit = daemon_kwargs.pop("backfill_limit")
+scope = daemon_kwargs.pop("repository_scope", None)
+scoped = False
+# E1: harvest under the compiler's scope. A baseline that predates repository
+# scoping has no scoped storage and ignores CHIPS_REPOSITORY_ID when it
+# compiles, so it stays unscoped on both sides and says so.
+if scope is not None and "repository_id" in inspect.signature(build_daemon).parameters:
+    daemon_kwargs["repository_id"] = scope["repository_id"]
+    daemon_kwargs["tenant_id"] = scope["tenant_id"]
+    scoped = True
 daemon = build_daemon(database_url=database_url, repo_path=repo_path, **daemon_kwargs)
 count = daemon.run_once(limit=backfill_limit)
-sys.stdout.write(json.dumps({"harvested_count": count}, sort_keys=True))
+sys.stdout.write(json.dumps({"harvested_count": count, "repository_scoped": scoped}, sort_keys=True))
 """
 
 
@@ -74,11 +84,15 @@ def provision_forward_evidence_in_baseline(
     run_process: BaselineProcessRunner = subprocess.run,
     resolve_worktree_revision: WorktreeRevisionResolver = _resolve_worktree_revision,
     python_executable: str = sys.executable,
+    repository_id: str | None = None,
+    tenant_id: str | None = None,
 ) -> ForwardTaskEvidence:
     """Provision a fresh target and derive facts with baseline daemon code only."""
     if resolve_worktree_revision(worktree) != task.base_revision:
         raise ValueError("baseline harvester checked-out revision does not match the forward task")
-    if {"database_url", "repo_path", "backfill_limit"}.intersection(daemon_kwargs):
+    if {
+        "database_url", "repo_path", "backfill_limit", "repository_scope", "repository_id", "tenant_id",
+    }.intersection(daemon_kwargs):
         raise ValueError("baseline harvester daemon_kwargs must not override source identity")
 
     target = target_factory(config.database_url, task.task_id)
@@ -91,6 +105,8 @@ def provision_forward_evidence_in_baseline(
         "backfill_limit": config.backfill_limit,
         **dict(daemon_kwargs),
     }
+    if repository_id is not None:
+        request["repository_scope"] = {"repository_id": repository_id, "tenant_id": tenant_id}
     try:
         result = run_process(
             [python_executable, "-c", _BASELINE_HARVESTER_PROGRAM],

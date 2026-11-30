@@ -72,6 +72,9 @@ def make_frozen_source_callbacks(
             daemon_kwargs=deepcopy(frozen_daemon_kwargs),
             assert_fresh=assert_fresh,
             migrate=migrate,
+            # E1: harvest under the same scope the treatment brief is compiled in.
+            repository_id=repository_id,
+            tenant_id=tenant_id,
         )
 
     def prepare_persisted_brief(

@@ -79,6 +79,9 @@ def test_callbacks_bind_baseline_harvest_and_compiler_to_the_same_evidence_targe
                 "daemon_kwargs": {"poll_interval": 60},
                 "assert_fresh": callbacks.assert_fresh,
                 "migrate": callbacks.migrate,
+                # E1: evidence is harvested in the compiler's repository scope.
+                "repository_id": "21c77b12-5231-4153-a4cd-9b80ce8a7059",
+                "tenant_id": "tenant-a",
             },
         ),
         (

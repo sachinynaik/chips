@@ -182,3 +182,102 @@ def test_harvester_surfaces_frozen_subprocess_stderr(tmp_path: Path) -> None:
             run_process=run_process,
             resolve_worktree_revision=lambda path: task.base_revision,
         )
+
+
+# ── E1: evidence is harvested under the same repository scope the compiler uses ──
+
+def test_harvester_request_carries_the_compiler_repository_scope(tmp_path: Path) -> None:
+    task = _task()
+    target = ReplayDatabaseTarget(
+        url="postgresql://example/chips_replay_forward",
+        database_name="chips_replay_forward",
+        task_id=task.task_id,
+    )
+    requests: list[dict] = []
+
+    def run_process(command, **kwargs):
+        requests.append(json.loads(kwargs["input"]))
+        return CompletedProcess(command, 0, stdout=json.dumps({"harvested_count": 1}), stderr="")
+
+    provision_forward_evidence_in_baseline(
+        task,
+        worktree=tmp_path / "baseline",
+        config=ReplayRuntimeConfig(database_url="postgresql://example/chips", backfill_limit=5),
+        environment={},
+        daemon_kwargs={"poll_interval": 3},
+        repository_id="81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa",
+        tenant_id="tenant-x",
+        target_factory=lambda database_url, task_id: target,
+        ensure_target=lambda created: None,
+        assert_fresh=lambda url: None,
+        migrate=lambda url: None,
+        run_process=run_process,
+        resolve_worktree_revision=lambda path: task.base_revision,
+    )
+
+    assert requests[0]["repository_scope"] == {
+        "repository_id": "81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa", "tenant_id": "tenant-x",
+    }
+
+
+def test_harvester_rejects_scope_smuggled_through_daemon_kwargs(tmp_path: Path) -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="must not override source identity"):
+        provision_forward_evidence_in_baseline(
+            _task(),
+            worktree=tmp_path / "baseline",
+            config=ReplayRuntimeConfig(database_url="postgresql://example/chips", backfill_limit=5),
+            environment={},
+            daemon_kwargs={"repository_id": "x"},
+            assert_fresh=lambda url: None,
+            migrate=lambda url: None,
+            resolve_worktree_revision=lambda path: _task().base_revision,
+        )
+
+
+def _run_program(request: dict, build_daemon) -> tuple[dict, dict]:
+    import io
+    import types
+    from unittest.mock import patch
+
+    from chips.evaluation import forward_baseline_harvester as module
+
+    fake = types.ModuleType("chips.ops.harvest")
+    fake.build_daemon = build_daemon
+    stdout = io.StringIO()
+    with patch.dict(sys.modules, {"chips.ops.harvest": fake}), patch.object(
+        sys, "stdin", io.StringIO(json.dumps(request))
+    ), patch.object(sys, "stdout", stdout):
+        exec(compile(module._BASELINE_HARVESTER_PROGRAM, "<baseline>", "exec"), {})
+    return json.loads(stdout.getvalue()), request
+
+
+def test_program_passes_scope_to_a_scope_aware_daemon():
+    from unittest.mock import MagicMock
+
+    seen: dict = {}
+
+    def build_daemon(*, database_url, repo_path, repository_id=None, tenant_id=None, **kwargs):
+        seen.update(repository_id=repository_id, tenant_id=tenant_id)
+        return MagicMock(**{"run_once.return_value": 4})
+
+    out, _ = _run_program({
+        "database_url": "postgresql://x/y", "repo_path": "/r", "backfill_limit": 9,
+        "repository_scope": {"repository_id": "rid", "tenant_id": "tid"},
+    }, build_daemon)
+    assert seen == {"repository_id": "rid", "tenant_id": "tid"}
+    assert out == {"harvested_count": 4, "repository_scoped": True}
+
+
+def test_program_reports_an_unscoped_harvest_for_a_pre_scope_baseline():
+    from unittest.mock import MagicMock
+
+    def build_daemon(*, database_url, repo_path, poll_interval=60):
+        return MagicMock(**{"run_once.return_value": 2})
+
+    out, _ = _run_program({
+        "database_url": "postgresql://x/y", "repo_path": "/r", "backfill_limit": 9,
+        "repository_scope": {"repository_id": "rid", "tenant_id": None},
+    }, build_daemon)
+    assert out == {"harvested_count": 2, "repository_scoped": False}
