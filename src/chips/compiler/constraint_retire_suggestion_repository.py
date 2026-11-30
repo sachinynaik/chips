@@ -38,7 +38,8 @@ class ConstraintRetireSuggestionRepository:
             """
             SELECT {}
             FROM cortex_constraint_retire_suggestions s
-            LEFT JOIN cortex_constraints c ON c.id = s.constraint_id
+            LEFT JOIN cortex_constraints c
+              ON c.id = s.constraint_id AND c.tenant_id IS NOT DISTINCT FROM s.tenant_id
             LEFT JOIN cortex_decision_log d ON d.brief_id = s.source_brief_id
             WHERE {}
             """
@@ -99,9 +100,9 @@ class ConstraintRetireSuggestionRepository:
             """
             SELECT id
             FROM cortex_constraints
-            WHERE id = %s AND status = 'active'
+            WHERE id = %s AND status = 'active' AND tenant_id IS NOT DISTINCT FROM %s
             """,
-            (str(constraint_id),),
+            (str(constraint_id), tenant_id),
         ).fetchone()
         if constraint is None:
             raise ValueError(f"active constraint not found: {constraint_id}")
@@ -148,7 +149,8 @@ class ConstraintRetireSuggestionRepository:
             """
             SELECT {}
             FROM cortex_constraint_retire_suggestions s
-            LEFT JOIN cortex_constraints c ON c.id = s.constraint_id
+            LEFT JOIN cortex_constraints c
+              ON c.id = s.constraint_id AND c.tenant_id IS NOT DISTINCT FROM s.tenant_id
             LEFT JOIN cortex_decision_log d ON d.brief_id = s.source_brief_id
             WHERE {}
             ORDER BY s.created_at ASC, s.id ASC
@@ -227,7 +229,7 @@ class ConstraintRetireSuggestionRepository:
         query = sql.SQL(
             """
             WITH eligible_suggestion AS (
-                SELECT s.constraint_id
+                SELECT s.constraint_id, s.tenant_id
                 FROM cortex_constraint_retire_suggestions s
                 WHERE {}
                 FOR UPDATE
@@ -236,6 +238,7 @@ class ConstraintRetireSuggestionRepository:
                 SET status = 'superseded', updated_at = now()
                 FROM eligible_suggestion eligible
                 WHERE c.id = eligible.constraint_id
+                  AND c.tenant_id IS NOT DISTINCT FROM eligible.tenant_id
                   AND {}
                 RETURNING c.id
             )

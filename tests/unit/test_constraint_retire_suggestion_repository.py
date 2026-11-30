@@ -200,3 +200,50 @@ def test_review_returns_false_when_suggestion_is_not_pending():
     assert "RETURNING s.constraint_id" in str(query)
     assert params == ("dismissed", str(suggestion_id), "t1")
     conn.commit.assert_called_once()
+
+
+# ── F2: a suggestion may target and show only its own tenant's constraint ──
+
+def _render(query) -> str:
+    text = query.as_string(None) if hasattr(query, "as_string") else str(query)
+    return " ".join(text.split())
+
+
+def test_enqueue_checks_the_constraint_inside_the_callers_tenant():
+    conn = MagicMock()
+    no_existing = MagicMock(**{"fetchone.return_value": None})
+    no_constraint = MagicMock(**{"fetchone.return_value": None})
+    conn.execute.side_effect = [no_existing, no_constraint]
+
+    with pytest.raises(ValueError, match="active constraint not found"):
+        ConstraintRetireSuggestionRepository(conn).enqueue_many(
+            source_brief_outcome_id=uuid.uuid4(), source_brief_id=uuid.uuid4(),
+            constraint_ids=[uuid.uuid4()], tenant_id="tenant-a",
+        )
+    probe_sql, probe_params = conn.execute.call_args_list[1][0]
+    assert "tenant_id IS NOT DISTINCT FROM %s" in _render(probe_sql)
+    assert probe_params[-1] == "tenant-a"
+
+
+@pytest.mark.parametrize("method", ["get", "list"])
+def test_reads_join_constraints_only_within_the_suggestion_tenant(method):
+    conn = MagicMock()
+    conn.execute.return_value.fetchone.return_value = None
+    conn.execute.return_value.fetchall.return_value = []
+    repo = ConstraintRetireSuggestionRepository(conn)
+    if method == "get":
+        repo.get(uuid.uuid4(), tenant_id="tenant-a")
+    else:
+        repo.list(status="pending", tenant_id="tenant-a")
+    rendered = _render(conn.execute.call_args[0][0])
+    assert "c.id = s.constraint_id AND c.tenant_id IS NOT DISTINCT FROM s.tenant_id" in rendered
+
+
+def test_retire_updates_only_a_constraint_in_the_suggestion_tenant():
+    conn = MagicMock()
+    conn.execute.return_value.fetchone.return_value = None
+    ConstraintRetireSuggestionRepository(conn).review(
+        uuid.uuid4(), resolution="retired", tenant_id=None,
+    )
+    rendered = _render(conn.execute.call_args_list[0][0][0])
+    assert "c.tenant_id IS NOT DISTINCT FROM eligible.tenant_id" in rendered
