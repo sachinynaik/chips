@@ -12,6 +12,10 @@ from pathlib import Path
 from uuid import uuid4
 
 from chips.compiler.agent_brief import context_brief_to_agent_projection
+from chips.evaluation.agent_environment import (
+    agent_environment,
+    assert_codex_config_cannot_reach_chips,
+)
 from chips.evaluation.execution import AgentExecution
 from chips.evaluation.forward import ForwardVerificationEvidence
 from chips.evaluation.forward_execution import (
@@ -135,8 +139,8 @@ def parse_codex_jsonl(
 def _run_codex_process(
     command: list[str], prompt: str, cwd: Path, *, timeout_seconds: float = 600.0
 ) -> CodexProcessOutput:
-    environment = os.environ.copy()
-    environment.setdefault("G2S2_CLI_PID", str(os.getpid()))
+    # E5: the agent never inherits CHIPS or evaluator database settings.
+    environment = agent_environment()
     try:
         completed = subprocess.run(
             [*command, "-"], check=False, cwd=cwd, input=prompt, capture_output=True,
@@ -165,8 +169,12 @@ def create_codex_forward_arm_session(
     verify: ForwardVerifier,
     run_process: CodexProcessRunner = _run_codex_process,
     capture_trace: TraceCapture | None = None,
+    check_isolation: Callable[[], None] = assert_codex_config_cannot_reach_chips,
 ) -> ForwardArmSession:
     """Create one fresh process-backed session for an already-isolated worktree."""
+    # E5: refuse an arm whose Codex config could reach CHIPS (both arms; the
+    # treatment arm's brief is frozen in its prompt).
+    check_isolation()
     session_id = f"codex:{uuid4()}"
     evidence_store_id = f"codex-jsonl:{uuid4()}"
     command = _command_for(config)

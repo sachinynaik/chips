@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import time
@@ -10,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from chips.evaluation.agent_environment import agent_environment
 from chips.evaluation.codex_exec_runner import (
     CodexExecConfig,
     CodexProcessOutput,
@@ -35,8 +35,8 @@ def run_bounded_process(
     command: list[str], prompt: str, cwd: Path, *, timeout_seconds: float
 ) -> CodexProcessOutput:
     """Enforce an arm cap and kill the exact Windows subprocess tree on expiry."""
-    environment = os.environ.copy()
-    environment.setdefault("G2S2_CLI_PID", str(os.getpid()))
+    # E5: the agent never inherits CHIPS or evaluator database settings.
+    environment = agent_environment()
     process = subprocess.Popen(
         [*command, "-"],
         cwd=cwd,
