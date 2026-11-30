@@ -8,6 +8,7 @@ import psycopg
 from mcp.server.fastmcp import FastMCP
 
 from chips.compiler.agent_brief import agent_brief_sha256, context_brief_to_agent_projection
+from chips.compiler.brief_proof import prove_agent_brief
 from chips.compiler.builder import BriefBuilder
 from chips.compiler.compressor import OllamaCompressor
 from chips.compiler.file_selection import FileSelection
@@ -94,6 +95,33 @@ def verified_agent_brief_to_wire(brief: ContextBrief) -> tuple[dict | None, list
     return projection, []
 
 
+def served_agent_brief_response(brief: ContextBrief) -> dict:
+    """Serve the provable parts of a brief and list what was dropped (D1, contract v0.2).
+
+    ``verified``: every claim proved. ``partial``: unprovable items removed and
+    listed in ``dropped``. ``unavailable``: repository-level failure or nothing
+    provable; no claims are returned.
+    """
+    configured_root = os.environ.get("CHIPS_REPO_ROOT")
+    proof = prove_agent_brief(brief, Path(configured_root) if configured_root else None)
+    if proof.projection is None:
+        return {
+            "status": "unavailable",
+            "brief_id": str(brief.brief_id),
+            "issues": proof.issues,
+            "dropped": proof.dropped,
+        }
+    return {
+        "status": proof.status,
+        "brief_id": str(brief.brief_id),
+        "generated_at": brief.generated_at.isoformat(),
+        "latency_ms": brief.latency_ms,
+        "agent_brief": proof.projection,
+        "agent_brief_sha256": agent_brief_sha256(proof.projection),
+        "dropped": proof.dropped,
+    }
+
+
 class BriefModule:
     name = "brief"
 
@@ -137,21 +165,7 @@ class BriefModule:
         finally:
             conn.close()
 
-        agent_brief, proof_issues = verified_agent_brief_to_wire(brief)
-        if proof_issues:
-            return {
-                "status": "unverified",
-                "brief_id": str(brief.brief_id),
-                "source_proof_issues": proof_issues,
-            }
-        return {
-            "status": "verified",
-            "brief_id": str(brief.brief_id),
-            "generated_at": brief.generated_at.isoformat(),
-            "latency_ms": brief.latency_ms,
-            "agent_brief": agent_brief,
-            "agent_brief_sha256": agent_brief_sha256(agent_brief) if agent_brief else None,
-        }
+        return served_agent_brief_response(brief)
 
     def register(self, app: FastMCP) -> None:
         app.tool()(self.get_context_brief)

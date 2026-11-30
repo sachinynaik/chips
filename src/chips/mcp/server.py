@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import time
 
-from chips.compiler.agent_brief import agent_brief_sha256
-
 # Re-export these into the server namespace so tests can patch them directly.
 from chips.compiler.builder import BriefBuilder  # noqa: F401
 from chips.compiler.learning import BriefLearningService
@@ -26,7 +24,8 @@ from chips.mcp.bus import (
     main,  # noqa: F401
 )
 from chips.mcp.modules.brief import (
-    verified_agent_brief_to_wire,
+    served_agent_brief_response,
+    verified_agent_brief_to_wire,  # noqa: F401  (strict whole-brief proof, kept for evaluation)
 )
 from chips.harvester.repository_scope import repository_scope_from_environment
 from chips.mcp.tools.health import get_harvester_health as _get_harvester_health
@@ -68,21 +67,7 @@ def get_context_brief(
             )
         finally:
             conn.close()
-    agent_brief, proof_issues = verified_agent_brief_to_wire(brief)
-    if proof_issues:
-        return {
-            "status": "unverified",
-            "brief_id": str(brief.brief_id),
-            "source_proof_issues": proof_issues,
-        }
-    return {
-        "status": "verified",
-        "brief_id": str(brief.brief_id),
-        "generated_at": brief.generated_at.isoformat(),
-        "latency_ms": brief.latency_ms,
-        "agent_brief": agent_brief,
-        "agent_brief_sha256": agent_brief_sha256(agent_brief) if agent_brief else None,
-    }
+    return served_agent_brief_response(brief)
 
 
 def get_source_health() -> dict:

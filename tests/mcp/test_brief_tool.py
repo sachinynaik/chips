@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from chips.compiler.brief_proof import AgentBriefProof
+
 import pytest
 from unittest.mock import MagicMock, patch
 
@@ -13,7 +15,14 @@ _TENANT = "aaaaaaaa-0000-0000-0000-000000000001"
 @pytest.fixture(autouse=True)
 def _verified_source_fixture():
     # Serializer tests use synthetic briefs; proof behavior has dedicated Git tests.
-    with patch("chips.mcp.modules.brief.source_proof_issues", return_value=[]):
+    from chips.compiler.agent_brief import context_brief_to_agent_projection
+
+    with patch(
+        "chips.mcp.modules.brief.prove_agent_brief",
+        side_effect=lambda brief, root: AgentBriefProof(
+            "verified", context_brief_to_agent_projection(brief),
+        ),
+    ):
         yield
 
 
@@ -55,13 +64,14 @@ def test_unverified_brief_exposes_no_claims():
         patch("chips.mcp.server._get_embedder", return_value=MagicMock()),
         patch("chips.mcp.server._get_conn", return_value=MagicMock()),
         patch("chips.mcp.server.BriefBuilder") as builder_cls,
-        patch("chips.mcp.modules.brief.source_proof_issues", return_value=["missing source"]),
+        patch("chips.mcp.modules.brief.prove_agent_brief",
+              return_value=AgentBriefProof("unavailable", None, [], ["missing source"])),
     ):
         builder_cls.return_value.build_and_log.return_value = _fake_brief("fix crash")
         from chips.mcp.server import get_context_brief
         result = get_context_brief(task="fix crash")
-    assert result["status"] == "unverified"
-    assert result["source_proof_issues"] == ["missing source"]
+    assert result["status"] == "unavailable"
+    assert result["issues"] == ["missing source"]
     assert "agent_brief" not in result
     assert "compressed_context" not in result
     assert "hard_constraints" not in result

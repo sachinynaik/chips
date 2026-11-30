@@ -1,15 +1,10 @@
+from chips.compiler.brief_proof import AgentBriefProof
 """RED: BriefModule tests."""
 from unittest.mock import MagicMock, patch
 import pytest
 
 from chips.compiler.file_selection import FileSelection, FileSelectionOrigin, SelectedFile
 from chips.harvester.repository_scope import RepositoryScope
-
-
-@pytest.fixture(autouse=True)
-def _verified_source_fixture():
-    with patch("chips.mcp.modules.brief.source_proof_issues", return_value=[]):
-        yield
 
 
 def _make_module():
@@ -109,7 +104,7 @@ def test_get_context_brief_builds_and_returns_dict():
         module = _make_module()
         result = module.get_context_brief(task="fix login", scope="auth")
 
-    assert result["status"] == "unverified"
+    assert result["status"] == "unavailable"
     assert "brief_id" in result
     assert "hard_constraints" not in result
     assert "compressed_context" not in result
@@ -139,8 +134,8 @@ def test_get_context_brief_uses_the_shared_agent_projection_serializer():
     with (
         patch("chips.mcp.modules.brief.BriefBuilder") as builder_cls,
         patch(
-            "chips.mcp.modules.brief.verified_agent_brief_to_wire",
-            return_value=({"schema_version": 1, "evidence": []}, []),
+            "chips.mcp.modules.brief.prove_agent_brief",
+            return_value=AgentBriefProof("verified", {"schema_version": 1, "evidence": []}),
         ) as serializer,
     ):
         builder_cls.return_value.build_and_log.return_value = fake_brief
@@ -148,7 +143,7 @@ def test_get_context_brief_uses_the_shared_agent_projection_serializer():
 
     assert result["agent_brief"] == {"schema_version": 1, "evidence": []}
     assert result["status"] == "verified"
-    serializer.assert_called_once_with(fake_brief)
+    assert serializer.call_args.args[0] is fake_brief
 
 
 def test_get_context_brief_passes_task_and_scope_to_builder():
@@ -239,7 +234,7 @@ def test_get_context_brief_serializes_data_sources_to_dict():
         mock_builder_cls.return_value = mock_builder
         result = _make_module().get_context_brief(task="fix crash")
 
-    assert result["status"] == "unverified"
+    assert result["status"] == "unavailable"
     assert "data_sources" not in result
     assert "agent_brief" not in result
 
@@ -285,6 +280,6 @@ def test_get_context_brief_serializes_evidence_bundle_with_fragility_finding():
         mock_builder_cls.return_value = mock_builder
         result = _make_module().get_context_brief(task="fix crash", scope="auth")
 
-    assert result["status"] == "unverified"
+    assert result["status"] == "unavailable"
     assert "evidence_bundle" not in result
     assert "Fragility" not in str(result)

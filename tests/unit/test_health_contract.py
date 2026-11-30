@@ -123,7 +123,7 @@ class TestDataSourcesWireContract:
         result = self._call_module({
             "runtime": SourceStatus(status="available", checked_at=ts),
         })
-        assert result["status"] == "unverified"
+        assert result["status"] == "unavailable"
         assert "data_sources" not in result
         assert ts.isoformat() not in str(result)
 
@@ -131,7 +131,7 @@ class TestDataSourcesWireContract:
         result = self._call_module({
             "runtime": SourceStatus(status="not_configured"),
         })
-        assert result["status"] == "unverified"
+        assert result["status"] == "unavailable"
         assert "data_sources" not in result
 
     def test_all_four_statuses_serialize_consistently(self):
@@ -143,7 +143,7 @@ class TestDataSourcesWireContract:
             "d": SourceStatus(status="error", detail="conn refused", checked_at=ts),
         }
         result = self._call_module(sources)
-        assert result["status"] == "unverified"
+        assert result["status"] == "unavailable"
         assert "data_sources" not in result
         assert "conn refused" not in str(result)
 
@@ -153,6 +153,6 @@ class TestDataSourcesWireContract:
             "runtime": SourceStatus(status="error", detail="timeout"),
             "workflow": SourceStatus(status="not_configured"),
         })
-        assert result["status"] == "unverified"
+        assert result["status"] == "unavailable"
         assert "data_sources" not in result
         assert "agent_brief" not in result

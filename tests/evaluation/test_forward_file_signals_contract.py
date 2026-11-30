@@ -120,7 +120,7 @@ def test_mcp_withholds_unverified_file_signal_status() -> None:
             tenant_id="evaluator",
         )
 
-    assert result["status"] == "unverified"
+    assert result["status"] == "unavailable"
     assert "data_sources" not in result
     assert brief.data_sources["file_signals"].status == "not_provided"
     connection.close.assert_called_once()

@@ -4,12 +4,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
-@pytest.fixture(autouse=True)
-def _verified_source_fixture():
-    with patch("chips.mcp.modules.brief.source_proof_issues", return_value=[]):
-        yield
-
-
 def test_server_app_exists():
     from chips.mcp.server import app
     assert app is not None
@@ -285,6 +279,6 @@ def test_get_context_brief_serializes_evidence_bundle_with_fragility_finding():
 
         result = get_context_brief(task="fix crash", scope="auth")
 
-    assert result["status"] == "unverified"
+    assert result["status"] == "unavailable"
     assert "evidence_bundle" not in result
     assert "Fragility" not in str(result)
