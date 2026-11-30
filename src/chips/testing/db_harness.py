@@ -13,6 +13,30 @@ _CONNECT_TIMEOUT_SECONDS = 5
 _CONTAINER_STARTUP_TIMEOUT_SECONDS = 20
 
 
+class DatabaseNotDisposableError(RuntimeError):
+    """The test suite would clear committed data in a database it does not own."""
+
+
+def assert_database_may_be_cleared(mode: str, *, environ: Any) -> None:
+    """Allow clearing committed cortex_* data only in a disposable database (H4).
+
+    Root-mode temp databases and test containers are created by the harness.
+    An explicit ``CHIPS_TEST_DB_URL`` may point anywhere, including a harvested
+    database, so it must be declared disposable with exactly
+    ``CHIPS_TEST_DB_DISPOSABLE=1``.
+    """
+    if mode in {"root", "container"}:
+        return
+    if environ.get("CHIPS_TEST_DB_DISPOSABLE") == "1":
+        return
+    raise DatabaseNotDisposableError(
+        "refusing to clear cortex_* tables in the database named by CHIPS_TEST_DB_URL: "
+        "DB tests commit and then clear all application data. Point it at a throwaway "
+        "database and set CHIPS_TEST_DB_DISPOSABLE=1, or unset it to use a temporary "
+        "database or a test container."
+    )
+
+
 @dataclass(frozen=True)
 class TestDatabasePlan:
     mode: str

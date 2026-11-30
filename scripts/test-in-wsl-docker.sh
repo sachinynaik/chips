@@ -38,6 +38,7 @@ docker run --rm --network host \
   -v "${REPO}":/app -w /app \
   -v chips-uv-cache:/root/.cache/uv \
   -e CHIPS_TEST_DB_URL="${DBURL}" \
+  -e CHIPS_TEST_DB_DISPOSABLE=1 \
   -e TMPDIR=/tmp \
   -e CHIPS_TEST_TMP_ROOT=/tmp/chips-pytest \
   -e CHIPS_REQUIRE_OTEL=1 \

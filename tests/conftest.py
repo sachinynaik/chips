@@ -1,10 +1,12 @@
 """
 Test database strategy:
-  Dev (fast):  set CHIPS_TEST_DB_URL=postgresql://... to use a persistent DB
-  CI (isolated): leave unset — testcontainers starts a fresh pgvector container
+  Dev (fast):  set CHIPS_TEST_DB_URL=postgresql://... AND CHIPS_TEST_DB_DISPOSABLE=1
+               to reuse a throwaway DB. Every DB test clears all cortex_* tables
+               before and after it runs, so never point this at a real database.
+  Isolated:    leave it unset — a root-mode temp DB or a test container is used.
 
-Each test gets a connection that rolls back after the test, so tests never
-leak state into each other regardless of which DB backend is used.
+Repository methods commit, so each test's connection rolls back AND clears
+committed cortex_* data, which is why the database must be disposable.
 """
 import os
 from pathlib import Path
@@ -14,6 +16,7 @@ try:
 except ImportError:
     psycopg = None
 from chips.testing.db_harness import (
+    assert_database_may_be_cleared,
     build_test_alembic_config,
     can_start_container_backend,
     can_connect_url,
@@ -175,10 +178,12 @@ def _root_apply_migrations(_chips_alembic_url):
 # ---------------------------------------------------------------------------
 
 @pytest.fixture()
-def conn(psycopg_url, _root_apply_migrations):
-    """Isolated connection — all writes are rolled back after the test."""
+def conn(psycopg_url, _root_apply_migrations, _resolved_db_plan):
+    """Isolated connection — writes are rolled back and committed data cleared."""
     if psycopg is None:
         pytest.skip("psycopg not available")
+    # H4: never clear a database the harness does not own.
+    assert_database_may_be_cleared(_resolved_db_plan.mode, environ=os.environ)
     connection = psycopg.connect(psycopg_url, autocommit=False)
     try:
         _clear_cortex_test_data(connection)

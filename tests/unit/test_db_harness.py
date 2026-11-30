@@ -409,3 +409,35 @@ def test_resolve_runtime_database_urls_returns_none_when_no_backend_is_available
     )
 
     assert urls is None
+
+
+# ── H4: committed test data may be cleared only on a disposable database ──
+
+@pytest.mark.parametrize("mode", ["root", "container"])
+def test_harness_created_databases_may_be_cleared(mode):
+    from chips.testing.db_harness import assert_database_may_be_cleared
+
+    assert_database_may_be_cleared(mode, environ={})
+
+
+def test_explicit_database_is_not_cleared_without_disposable_opt_in():
+    from chips.testing.db_harness import DatabaseNotDisposableError, assert_database_may_be_cleared
+
+    with pytest.raises(DatabaseNotDisposableError, match="CHIPS_TEST_DB_DISPOSABLE=1"):
+        assert_database_may_be_cleared("explicit", environ={})
+    with pytest.raises(DatabaseNotDisposableError):
+        assert_database_may_be_cleared("explicit", environ={"CHIPS_TEST_DB_DISPOSABLE": "true"})
+
+
+def test_explicit_database_may_be_cleared_with_disposable_opt_in():
+    from chips.testing.db_harness import assert_database_may_be_cleared
+
+    assert_database_may_be_cleared("explicit", environ={"CHIPS_TEST_DB_DISPOSABLE": "1"})
+
+
+def test_harness_script_and_ci_declare_their_throwaway_database_disposable():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    assert "CHIPS_TEST_DB_DISPOSABLE=1" in (root / "scripts" / "test-in-wsl-docker.sh").read_text(encoding="utf-8")
+    assert "CHIPS_TEST_DB_DISPOSABLE" in (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")

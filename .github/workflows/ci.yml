@@ -120,6 +120,8 @@ jobs:
               url = f"postgresql://postgres:postgres@{host}:{port}/postgres"
               with open(os.environ["GITHUB_ENV"], "a") as fh:
                   fh.write(f"CHIPS_TEST_DB_URL={url}\n")
+                  # The job's own service container: tests may clear its data.
+                  fh.write("CHIPS_TEST_DB_DISPOSABLE=1\n")
               print(f"Postgres reachable at {host}:{port}")
               break
           else:
