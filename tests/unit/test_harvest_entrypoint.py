@@ -116,3 +116,50 @@ def test_main_runs_only_the_explicit_operator_resume_path(monkeypatch):
         ReplayRequest("base-sha", "target-sha", 25)
     )
     build_daemon.assert_not_called()
+
+
+# ── H2: a run that died mid-lease must not wedge every restart ───────────────
+
+def _status(result, heartbeat_age_s, run_id="11111111-1111-1111-1111-111111111111"):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+    beat = None if heartbeat_age_s is None else now - timedelta(seconds=heartbeat_age_s)
+    return now, SimpleNamespace(
+        last_run_result=result, last_heartbeat_at=beat, active_run_id=UUID(run_id),
+        poll_interval_seconds=60,
+    )
+
+
+def test_startup_fences_an_expired_lease_and_stops_with_the_resume_path():
+    from chips.ops.harvest import HarvesterLeaseFenced, fence_expired_lease_on_startup
+
+    now, status = _status("running", heartbeat_age_s=3600)
+    repo = MagicMock(**{"get.return_value": status, "fence_stale_active_lease.return_value": True})
+
+    with pytest.raises(HarvesterLeaseFenced, match="RECOVERY_START_EXCLUSIVE_SHA"):
+        fence_expired_lease_on_startup(repo, now=now)
+    kwargs = repo.fence_stale_active_lease.call_args.kwargs
+    assert repo.fence_stale_active_lease.call_args.args[1] == status.active_run_id
+    assert kwargs["stale_before"] == now - __import__("datetime").timedelta(seconds=300)
+
+
+@pytest.mark.parametrize("result,age", [("running", 10), ("succeeded", 3600), ("blocked", 3600), (None, None)])
+def test_startup_leaves_live_or_finished_leases_alone(result, age):
+    from chips.ops.harvest import fence_expired_lease_on_startup
+
+    now, status = _status(result, heartbeat_age_s=age)
+    repo = MagicMock(**{"get.return_value": status if result else None})
+    fence_expired_lease_on_startup(repo, now=now)
+    repo.fence_stale_active_lease.assert_not_called()
+
+
+def test_startup_reports_a_lease_that_changed_while_fencing():
+    from chips.ops.harvest import fence_expired_lease_on_startup
+
+    now, status = _status("replaying", heartbeat_age_s=None)
+    repo = MagicMock(**{"get.return_value": status, "fence_stale_active_lease.return_value": False})
+    with pytest.raises(RuntimeError, match="changed before the stale lease could be fenced"):
+        fence_expired_lease_on_startup(repo, now=now)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Mapping
+from datetime import datetime, timedelta, timezone
 
 import psycopg
 
@@ -21,6 +22,7 @@ from chips.harvester.recovery import ReplayRequest
 from chips.harvester.recovery_controller import HarvesterRecoveryController
 from chips.harvester.replay_checkpoint_repository import ReplayCheckpointRepository
 from chips.harvester.status_repository import HarvesterStatusRepository
+from chips.harvester.lease import DEFAULT_ACTIVE_LEASE_TIMEOUT_SECONDS
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +119,46 @@ def _repository_scope_from_values(
     return RepositoryScope.from_values(repository_id=repository_id, tenant_id=tenant_id)
 
 
+class HarvesterLeaseFenced(RuntimeError):
+    """A previous run died holding the lease; it is now blocked for operator resume."""
+
+
+def fence_expired_lease_on_startup(
+    status_repository: HarvesterStatusRepository,
+    *,
+    now: datetime,
+    lease_timeout_seconds: float = DEFAULT_ACTIVE_LEASE_TIMEOUT_SECONDS,
+) -> None:
+    """H2: turn a lease left by a killed run into ``blocked`` instead of wedging.
+
+    ``mark_started`` refuses a ``running``/``replaying`` row, so a process killed
+    mid-run (SIGKILL, OOM, docker stop) made every restart fail until someone
+    edited the row by hand. An expired heartbeat is fenced to ``blocked`` and the
+    process stops with the documented operator resume path. A fresh heartbeat
+    is left alone: another harvester may be alive.
+    """
+    status = status_repository.get()
+    if status is None or status.last_run_result not in {"running", "replaying"}:
+        return
+    heartbeat = status.last_heartbeat_at
+    if heartbeat is not None and (now - heartbeat).total_seconds() < lease_timeout_seconds:
+        return
+    if status.active_run_id is None:
+        raise RuntimeError("stale active harvester state lacks an active_run_id")
+    if not status_repository.fence_stale_active_lease(
+        "active lease heartbeat expired before restart",
+        status.active_run_id,
+        stale_before=now - timedelta(seconds=lease_timeout_seconds),
+        poll_interval_seconds=status.poll_interval_seconds,
+    ):
+        raise RuntimeError("harvester state changed before the stale lease could be fenced")
+    raise HarvesterLeaseFenced(
+        f"previous harvester run {status.active_run_id} died holding its lease; it is now "
+        "blocked. Resume with an operator replay: set RECOVERY_START_EXCLUSIVE_SHA, "
+        "RECOVERY_END_INCLUSIVE_SHA and RECOVERY_LIMIT."
+    )
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     recovery_request = _recovery_request_from_environment()
@@ -139,6 +181,13 @@ def main() -> None:
         ).resume_blocked(recovery_request)
         logger.info("Operator replay completed: %d commits", result.replayed_count)
         return
+    startup_conn = psycopg.connect(database_url)
+    try:
+        fence_expired_lease_on_startup(
+            HarvesterStatusRepository(startup_conn), now=datetime.now(timezone.utc),
+        )
+    finally:
+        startup_conn.close()
     daemon = build_daemon(
         database_url=database_url,
         repo_path=repo_path,
