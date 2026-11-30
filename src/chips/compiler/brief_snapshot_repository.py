@@ -170,31 +170,6 @@ class BriefSnapshotRepository:
             raise BriefSnapshotUnavailableError("legacy snapshot cannot be materialized for persisted brief")
         self._connection.commit()
 
-
-    def replace_evaluator_snapshot(
-        self, brief_id: UUID, tenant_id: str | None, snapshot: Mapping[str, Any]
-    ) -> None:
-        """Replace one evaluator-owned snapshot after validating its immutable identity."""
-        brief = self._decode_for_tenant(snapshot, brief_id, tenant_id)
-        if brief.brief_id != brief_id:
-            raise BriefSnapshotUnavailableError("evaluator snapshot has mismatched brief identity")
-        if tenant_id is None:
-            statement = (
-                "UPDATE cortex_briefs SET brief_snapshot = %s::jsonb "
-                "WHERE brief_id = %s AND tenant_id IS NULL RETURNING brief_id"
-            )
-            parameters = (json.dumps(snapshot, sort_keys=True), str(brief_id))
-        else:
-            statement = (
-                "UPDATE cortex_briefs SET brief_snapshot = %s::jsonb "
-                "WHERE brief_id = %s AND tenant_id = %s RETURNING brief_id"
-            )
-            parameters = (json.dumps(snapshot, sort_keys=True), str(brief_id), tenant_id)
-        row = self._connection.execute(statement, parameters).fetchone()
-        if row is None:
-            raise BriefSnapshotUnavailableError("evaluator snapshot cannot be persisted")
-        self._connection.commit()
-
     @staticmethod
     def _decode_for_tenant(
         snapshot: object, brief_id: UUID, tenant_id: str | None

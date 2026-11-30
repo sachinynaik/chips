@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from chips.compiler.brief_snapshot_repository import BriefSnapshotRepository
 from chips.evaluation.codex_exec_runner import CodexExecConfig
+from chips.evaluation.evaluator_snapshots import EvaluatorSnapshotRepository
 from chips.evaluation.forward import ForwardTask, PersistedBrief
 from chips.evaluation.forward_artifacts import (
     ForwardPilotPersistence,
@@ -134,7 +134,7 @@ def make_lazy_snapshot_resolver(
     def resolve(task: ForwardTask, brief_artifact_id: str) -> PersistedBrief | None:
         connection = connection_factory()
         try:
-            repository = BriefSnapshotRepository(connection)
+            repository = EvaluatorSnapshotRepository(connection)
             return make_snapshot_persisted_brief_resolver(repository, tenant_id=tenant_id)(
                 task,
                 brief_artifact_id,

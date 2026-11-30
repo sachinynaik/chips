@@ -253,7 +253,7 @@ def test_lazy_snapshot_resolver_opens_and_closes_at_resolution(monkeypatch) -> N
 
         return resolve
 
-    monkeypatch.setattr(runner, "BriefSnapshotRepository", Repository)
+    monkeypatch.setattr(runner, "EvaluatorSnapshotRepository", Repository)
     monkeypatch.setattr(runner, "make_snapshot_persisted_brief_resolver", make_resolver)
     resolver = make_lazy_snapshot_resolver(open_connection, None)
     task = object()

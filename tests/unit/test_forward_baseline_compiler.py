@@ -145,12 +145,12 @@ def test_compiler_persists_revision_bound_task_source_paths(tmp_path: Path) -> N
             "tenant_id": None,
         }
     ]
-    repository.replace_evaluator_snapshot.assert_called_once()
-    snapshot = repository.replace_evaluator_snapshot.call_args.args[2]
-    assert [item["path"] for item in snapshot["file_selection"]["items"]] == list(task.source_paths)
+    repository.record_derived_snapshot.assert_called_once()
+    derived = repository.record_derived_snapshot.call_args.args[2]
+    assert [item.path for item in derived.file_selection.items] == list(task.source_paths)
     assert all(
-        item["source_commit_ids"] == [task.base_revision]
-        for item in snapshot["file_selection"]["items"]
+        item.source_commit_ids == (task.base_revision,)
+        for item in derived.file_selection.items
     )
     assert persisted.brief_artifact_id == f"brief:{brief_id}"
 

@@ -12,8 +12,8 @@ from typing import Any
 from uuid import UUID
 
 from chips.compiler.brief_snapshot_repository import BriefSnapshotRepository
-from chips.compiler.brief_snapshot import context_brief_to_snapshot
 from chips.compiler.file_selection import explicit_file_selection
+from chips.evaluation.evaluator_snapshots import EvaluatorSnapshotRepository
 from chips.evaluation.forward import ForwardTask, PersistedBrief
 from chips.evaluation.forward_baseline_environment import baseline_child_environment
 from chips.harvester.repository_scope import RepositoryScope
@@ -91,8 +91,8 @@ def _resolve_worktree_revision(worktree: Path) -> str:
     return revision
 
 
-def _snapshot_repository(connection: Any) -> BriefSnapshotRepository:
-    return BriefSnapshotRepository(connection)
+def _snapshot_repository(connection: Any) -> EvaluatorSnapshotRepository:
+    return EvaluatorSnapshotRepository(connection)
 
 
 def compile_forward_brief_in_baseline(
@@ -167,11 +167,8 @@ def compile_forward_brief_in_baseline(
                     source_commit_ids=(task.base_revision,),
                 ),
             )
-            repository.replace_evaluator_snapshot(
-                brief_id,
-                tenant_id,
-                context_brief_to_snapshot(brief),
-            )
+            # E2: append-only derived row; the compiled brief is never rewritten.
+            repository.record_derived_snapshot(brief_id, tenant_id, brief)
             snapshot = repository.get_forward_for_tenant(brief_id, tenant_id)
     finally:
         connection.close()

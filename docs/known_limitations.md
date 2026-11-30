@@ -357,7 +357,9 @@ than silently remaining active, and resume remains an explicit operator action.
 `src/chips/evaluation/forward_live_brief_resolver.py` (live MCP resolver)
 **Status:** MITIGATED 2026-11-30 — `ForwardTask` now rejects any source path the task text does not
 name verbatim, and the live resolver no longer requires the brief's file selection to equal the
-task's paths. Remaining: the snapshot overwrite itself (E2: make it append-only).
+task's paths. RESOLVED 2026-11-30 (E2): the evaluator no longer rewrites `cortex_briefs`; it records
+an append-only derived row in `cortex_evaluator_brief_snapshots` (migration 037) that may differ from
+the compiled brief only in `file_selection`, via `chips.evaluation.evaluator_snapshots`.
 **Behavior:** When a `ForwardTask` carries `source_paths`, the evaluator replaces the compiled brief's
 file selection with those paths and rewrites the persisted snapshot. Nothing checks where the paths
 came from. If a task author derives them from the accepted patch, the CHIPS arm is handed the answer,
