@@ -18,7 +18,7 @@ from chips.evaluation.forward import ForwardTask, ForwardVerificationEvidence, P
 
 ForwardArm = Literal["baseline", "chips"]
 CommandRunner = Callable[[list[str]], None]
-ChangedPathObserver = Callable[[Path], tuple[str, ...]]
+ChangedPathObserver = Callable[[Path, str], tuple[str, ...]]
 WorktreeRevisionResolver = Callable[[Path], str]
 WorktreeResult = TypeVar("WorktreeResult")
 
@@ -238,7 +238,7 @@ def _run_arm(
             execution = session.run(ForwardAgentInput(task=task, worktree=worktree, brief=input_brief))
             if not isinstance(execution, AgentExecution):
                 raise RuntimeError(f"{arm} session did not return AgentExecution")
-            changed_paths = _normalize_changed_paths(observe_changed_paths(worktree))
+            changed_paths = _normalize_changed_paths(observe_changed_paths(worktree, task.base_revision))
             evidence = session.verify(worktree, changed_paths)
             if not isinstance(evidence, ForwardVerificationEvidence):
                 raise RuntimeError(f"{arm} session did not return ForwardVerificationEvidence")

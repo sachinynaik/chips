@@ -222,7 +222,7 @@ AgentRunnerFactory = Callable[[], AgentRunner]
 VerifierRunnerFactory = Callable[[], VerifierRunner]
 ReplayArmSessionFactory = Callable[[ReplayArmRequest], ReplayArmSession]
 CommandRunner = Callable[[list[str]], None]
-ChangedPathObserver = Callable[[Path], tuple[str, ...]]
+ChangedPathObserver = Callable[[Path, str], tuple[str, ...]]
 WorktreeRevisionResolver = Callable[[Path], str]
 WorktreeResult = TypeVar("WorktreeResult")
 ReplayArm = Literal["baseline", "chips"]
@@ -270,10 +270,14 @@ def _worktree_revision(worktree: Path) -> str:
     return completed.stdout.strip()
 
 
-def _observe_changed_paths(worktree: Path) -> tuple[str, ...]:
-    """Read every agent-created repository path before verifier execution."""
+def _observe_changed_paths(worktree: Path, base_revision: str) -> tuple[str, ...]:
+    """Read every agent-created repository path before verifier execution.
+
+    E7: diff the working tree against the task's base revision, not HEAD, so
+    edits the agent committed are still counted.
+    """
     commands = (
-        ("diff", "HEAD", "--name-only", "--no-renames", "-z"),
+        ("diff", base_revision, "--name-only", "--no-renames", "-z", "--"),
         ("ls-files", "--others", "--exclude-standard", "-z"),
     )
     paths: set[str] = set()
@@ -409,7 +413,7 @@ def _run_replay_arm(
     def action(worktree: Path) -> tuple[AgentExecution, VerificationEvidence, tuple[str, ...]]:
         brief = compiler(_compiler_input(task), worktree) if arm == "chips" else None
         execution = agent(_agent_input(task, worktree, brief))
-        changed_paths = observe_changed_paths(worktree)
+        changed_paths = observe_changed_paths(worktree, task.pre_fix_revision)
         return execution, verifier(worktree), changed_paths
 
     _, result = _run_in_worktree(
@@ -644,7 +648,7 @@ def run_isolated_counterbalanced_replay(
                 seen_evidence_store_ids.add(session.evidence_store_id)
                 brief = session.compiler(_compiler_input(task), worktree) if arm == "chips" else None
                 execution = session.agent(_agent_input(task, worktree, brief))
-                changed_paths = observe_changed_paths(worktree)
+                changed_paths = observe_changed_paths(worktree, task.pre_fix_revision)
                 verifier_evidence = session.verifier(worktree)
                 if not isinstance(execution, AgentExecution):
                     raise RuntimeError(f"{arm} agent did not return an AgentExecution")

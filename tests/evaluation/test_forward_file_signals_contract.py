@@ -133,6 +133,10 @@ def test_agent_projection_retains_file_signals_source_status() -> None:
     projection = context_brief_to_agent_projection(_build_without_file_candidates(None))
 
     assert projection is not None
+    # Stated as assertions so a dropped source fails the property, not a lookup
+    # (mutation kills count only assertion failures).
+    assert "data_sources" in projection, "agent projection lost data_sources"
+    assert "file_signals" in projection["data_sources"], "agent projection dropped file_signals"
     assert projection["data_sources"]["file_signals"]["status"] == "not_provided"
 
 

@@ -92,7 +92,7 @@ def _run(
         session_factory=session_factory,
         run_command=lambda command: None,
         resolve_worktree_revision=worktree_revision_resolver or (lambda worktree: task.base_revision),
-        observe_changed_paths=observed_paths or (lambda worktree: ("src/chips/evaluation/forward.py",)),
+        observe_changed_paths=observed_paths or (lambda worktree, base_revision: ("src/chips/evaluation/forward.py",)),
     )
 
 
@@ -327,7 +327,7 @@ def test_retains_only_repository_relative_posix_changed_paths() -> None:
         task,
         brief,
         session_factory=session_factory,
-        observed_paths=lambda worktree: ("src\\chips\\evaluation\\forward.py",),
+        observed_paths=lambda worktree, base_revision: ("src\\chips\\evaluation\\forward.py",),
     )
 
     assert result.baseline_then_chips.baseline.changed_paths == ("src/chips/evaluation/forward.py",)
@@ -356,7 +356,7 @@ def test_verifier_receives_the_same_preverification_changed_path_snapshot_as_the
         task,
         brief,
         session_factory=session_factory,
-        observed_paths=lambda worktree: ("src/chips/evaluation/forward.py",),
+        observed_paths=lambda worktree, base_revision: ("src/chips/evaluation/forward.py",),
     )
 
     assert observed_by_verifier == [("src/chips/evaluation/forward.py",)] * 4
@@ -418,7 +418,7 @@ def test_mismatched_worktree_revision_fails_before_session_creation_and_removes_
             session_factory=session_factory,
             run_command=run_command,
             resolve_worktree_revision=lambda worktree: "different-sha",
-            observe_changed_paths=lambda worktree: ("src/chips/evaluation/forward.py",),
+            observe_changed_paths=lambda worktree, base_revision: ("src/chips/evaluation/forward.py",),
         )
 
     assert sessions_started is False

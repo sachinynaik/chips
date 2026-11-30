@@ -140,7 +140,7 @@ def test_changed_path_observer_includes_unstaged_staged_and_untracked_edits(tmp_
     git("add", "staged.py")
     (worktree / "created.py").write_text("new\n", encoding="utf-8")
 
-    assert _observe_changed_paths(worktree) == (
+    assert _observe_changed_paths(worktree, "HEAD") == (
         "created.py",
         "staged.py",
         "unstaged.py",
@@ -287,7 +287,7 @@ def test_paired_replay_preserves_harness_telemetry_and_compares_available_metric
         agent=lambda agent_input: next(executions),
         verifier=lambda worktree: VerificationEvidence(verification=_verification("passed")),
         run_command=lambda command: None,
-        observe_changed_paths=lambda worktree: (),
+        observe_changed_paths=lambda worktree, base_revision: (),
     )
 
     assert result.baseline.input_tokens == 1_000
@@ -676,7 +676,7 @@ def test_run_paired_replay_runs_same_task_in_separate_baseline_and_chips_worktre
         agent=agent,
         verifier=verifier,
         run_command=run_command,
-        observe_changed_paths=lambda worktree: next(observed_paths),
+        observe_changed_paths=lambda worktree, base_revision: next(observed_paths),
     )
 
     assert [item.brief for item in agent_inputs] == [None, agent_inputs[1].brief]
@@ -731,7 +731,7 @@ def test_counterbalanced_replay_uses_fresh_runners_in_both_arm_orders(tmp_path) 
         agent_factory=agent_factory,
         verifier_factory=verifier_factory,
         run_command=lambda command: None,
-        observe_changed_paths=lambda worktree: (),
+        observe_changed_paths=lambda worktree, base_revision: (),
     )
 
     assert arm_order == ["baseline", "chips", "chips", "baseline"]
@@ -763,7 +763,7 @@ def test_counterbalanced_replay_averages_observed_harness_telemetry(tmp_path) ->
             verification=_verification("passed")
         ),
         run_command=lambda command: None,
-        observe_changed_paths=lambda worktree: (),
+        observe_changed_paths=lambda worktree, base_revision: (),
     )
 
     assert result.comparison.input_tokens_delta == -20.0
@@ -793,7 +793,7 @@ def test_counterbalanced_replay_requires_telemetry_from_both_orders(tmp_path) ->
             verification=_verification("passed")
         ),
         run_command=lambda command: None,
-        observe_changed_paths=lambda worktree: (),
+        observe_changed_paths=lambda worktree, base_revision: (),
     )
 
     assert result.comparison.input_tokens_delta == -20.0
@@ -833,7 +833,7 @@ def test_counterbalanced_replay_rejects_reused_compiler_agent_or_verifier_instan
             agent_factory=agent_factory,
             verifier_factory=verifier_factory,
             run_command=lambda command: None,
-            observe_changed_paths=lambda worktree: (),
+            observe_changed_paths=lambda worktree, base_revision: (),
         )
 
     with pytest.raises(ValueError, match="fresh agent"):
@@ -845,7 +845,7 @@ def test_counterbalanced_replay_rejects_reused_compiler_agent_or_verifier_instan
             agent_factory=lambda: shared_agent,
             verifier_factory=verifier_factory,
             run_command=lambda command: None,
-            observe_changed_paths=lambda worktree: (),
+            observe_changed_paths=lambda worktree, base_revision: (),
         )
 
     def shared_verifier(worktree: Path) -> VerificationEvidence:
@@ -860,7 +860,7 @@ def test_counterbalanced_replay_rejects_reused_compiler_agent_or_verifier_instan
             agent_factory=agent_factory,
             verifier_factory=lambda: shared_verifier,
             run_command=lambda command: None,
-            observe_changed_paths=lambda worktree: (),
+            observe_changed_paths=lambda worktree, base_revision: (),
         )
 
 
@@ -911,7 +911,7 @@ def test_isolated_counterbalanced_replay_requires_unique_sessions_and_evidence_s
         evidence=evidence,
         session_factory=session_factory,
         run_command=lambda command: None,
-        observe_changed_paths=lambda worktree: (),
+        observe_changed_paths=lambda worktree, base_revision: (),
         worktree_revision=lambda worktree: task.pre_fix_revision,
     )
 
@@ -958,7 +958,7 @@ def test_isolated_counterbalanced_replay_fails_closed_for_reused_evidence_store(
             evidence=evidence,
             session_factory=session_factory,
             run_command=lambda command: None,
-            observe_changed_paths=lambda worktree: (),
+            observe_changed_paths=lambda worktree, base_revision: (),
             worktree_revision=lambda worktree: task.pre_fix_revision,
         )
 
@@ -994,7 +994,7 @@ def test_isolated_counterbalanced_replay_rejects_non_prefixed_worktree_before_se
             evidence=evidence,
             session_factory=session_factory,
             run_command=lambda command: None,
-            observe_changed_paths=lambda worktree: (),
+            observe_changed_paths=lambda worktree, base_revision: (),
             worktree_revision=lambda worktree: "post-fix-sha",
         )
 
@@ -1036,7 +1036,7 @@ def test_paired_replay_uses_observed_worktree_paths_not_agent_claims(tmp_path) -
         agent=agent,
         verifier=verifier,
         run_command=run_command,
-        observe_changed_paths=lambda worktree: next(observed_paths),
+        observe_changed_paths=lambda worktree, base_revision: next(observed_paths),
     )
 
     assert result.baseline.file_recall == 0.0
@@ -1057,7 +1057,7 @@ def test_paired_replay_observes_agent_changes_before_verification(tmp_path) -> N
         events.append("agent")
         return AgentExecution(tool_calls=1, elapsed_seconds=1.0, completed=True)
 
-    def observe(worktree: Path) -> tuple[str, ...]:
+    def observe(worktree: Path, base_revision: str) -> tuple[str, ...]:
         events.append("observe")
         return next(observed_paths)
 
@@ -1368,3 +1368,29 @@ def test_retrieved_items_expose_only_actual_file_signal_paths() -> None:
         "tests/compiler/test_reranker.py",
     ]
     assert retrieved.tests == []
+
+
+def test_changed_path_observer_counts_files_the_agent_committed(tmp_path: Path) -> None:
+    """E7: diff against the task's base revision, not HEAD, so a commit cannot hide edits."""
+    worktree = tmp_path / f"worktree-{uuid4().hex}"
+    worktree.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(worktree), *args], check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    identity = ("-c", "user.name=CHIPS Test", "-c", "user.email=chips@example.invalid")
+    git("init")
+    (worktree / "kept.py").write_text("before\n", encoding="utf-8")
+    (worktree / "committed.py").write_text("before\n", encoding="utf-8")
+    git("add", ".")
+    git(*identity, "commit", "-m", "base")
+    base = git("rev-parse", "HEAD")
+
+    (worktree / "committed.py").write_text("after\n", encoding="utf-8")
+    git("add", "committed.py")
+    git(*identity, "commit", "-m", "agent commit")
+    (worktree / "created.py").write_text("new\n", encoding="utf-8")
+
+    assert _observe_changed_paths(worktree, base) == ("committed.py", "created.py")
