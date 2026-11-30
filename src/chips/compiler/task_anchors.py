@@ -105,6 +105,22 @@ def source_roots(repo_root: Path) -> tuple[str, ...]:
     return ("src",) if (repo_root / "src").is_dir() else ()
 
 
+def _is_git_toplevel(path: Path) -> bool:
+    try:
+        top = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if top.returncode != 0 or not top.stdout.strip():
+        return False
+    try:
+        return Path(top.stdout.strip()).resolve() == path.resolve()
+    except OSError:
+        return False
+
+
 def source_files(repo_root: Path) -> list[Path]:
     """Source files under the roots, listed by git so ignored trees are never read (3b).
 
@@ -112,14 +128,18 @@ def source_files(repo_root: Path) -> list[Path]:
     untracked). Outside a git repository, fall back to walking the roots.
     """
     roots = source_roots(repo_root)
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(repo_root), "ls-files", "-z", "--cached", "--others",
-             "--exclude-standard", "--", *roots],
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        result = None
+    result = None
+    # Only a repository's own top level may be listed by git: a folder nested
+    # inside another repo (which may ignore it) would list nothing.
+    if _is_git_toplevel(repo_root):
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(repo_root), "ls-files", "-z", "--cached", "--others",
+                 "--exclude-standard", "--", *roots],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            result = None
     if result is not None and result.returncode == 0:
         names = sorted(set(result.stdout.decode("utf-8", errors="replace").split("\0")) - {""})
         return [

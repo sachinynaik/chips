@@ -67,3 +67,22 @@ def test_repo_with_src_keeps_src_only_default(tmp_path, monkeypatch):
     resolution = resolve_task_anchor_files("fix route_intent", repo_root=root)
 
     assert resolution.paths == ("src/pkg/core.py",)
+
+
+def test_a_folder_inside_another_repo_is_walked_not_listed_by_the_outer_repo(tmp_path):
+    """Push-gate regression (2026-11-30): repo_root nested in a git repo that ignores it.
+
+    git ls-files from the outer repository listed nothing, so every anchor was
+    lost. Only a repository's own top level may be listed by git.
+    """
+    outer = tmp_path / uuid.uuid4().hex
+    outer.mkdir(parents=True)
+    (outer / ".gitignore").write_text("scratch/\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(outer)], check=True)
+    project = outer / "scratch" / "project"
+    (project / "src").mkdir(parents=True)
+    (project / "src" / "health.py").write_text("def get_harvester_health():\n    return 1\n", encoding="utf-8")
+
+    resolution = resolve_task_anchor_files("Fix get_harvester_health.", repo_root=project)
+
+    assert resolution.paths == ("src/health.py",)
