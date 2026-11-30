@@ -1,0 +1,74 @@
+"""Snapshot Claude and Codex usage counts into a dated measurement folder.
+
+    python -I -m chips.measure --out Z:\\claude\\chips\\measurements --since 2026-10-31T00:00:00+00:00
+
+Reads ``~/.claude/projects/**/*.jsonl`` and ``~/.codex/*.sqlite`` read-only.
+Writes only whitelisted count rows (see ``writer.py``); a refused row aborts
+that stream's write.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from chips.measure.claude import scan_claude_transcript
+from chips.measure.codex import scan_codex
+from chips.measure.writer import write_rows
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="chips.measure")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--since", help="ISO-8601 window start (default: 30 days ago)")
+    parser.add_argument("--until", help="ISO-8601 window end (default: now)")
+    parser.add_argument("--home", type=Path, default=Path(os.path.expanduser("~")))
+    args = parser.parse_args(argv)
+
+    since = (
+        datetime.fromisoformat(args.since)
+        if args.since else datetime.now(timezone.utc) - timedelta(days=30)
+    )
+    until = datetime.fromisoformat(args.until) if args.until else None
+    run_dir = args.out / datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
+    projects = args.home / ".claude" / "projects"
+    sessions, segments = [], []
+    for path in sorted(projects.rglob("*.jsonl")) if projects.is_dir() else []:
+        try:
+            if path.stat().st_mtime < since.timestamp():
+                continue
+            session, rows = scan_claude_transcript(path, since=since, until=until)
+        except OSError as exc:
+            print(f"skip {path.name}: {exc}", file=sys.stderr)
+            continue
+        if session is not None:
+            sessions.append(session)
+            segments.extend(rows)
+    codex_rows = scan_codex(
+        args.home / ".codex" / "state_5.sqlite",
+        args.home / ".codex" / "thread_history_1.sqlite",
+        since_epoch=int(since.timestamp()),
+    )
+    write_rows(run_dir, "claude_sessions", sessions)
+    write_rows(run_dir, "claude_segments", segments)
+    write_rows(run_dir, "codex", codex_rows)
+    summary = {
+        "since": since.isoformat(),
+        "claude_sessions": len(sessions),
+        "claude_segments": len(segments),
+        "claude_context_tokens": sum(s["context_tokens_total"] for s in sessions),
+        "claude_requests": sum(s["requests"] for s in sessions),
+        "codex_threads": sum(1 for r in codex_rows if r["kind"] == "codex_thread"),
+        "codex_tokens_used": sum(r["tokens_used_total"] for r in codex_rows if r["kind"] == "codex_thread"),
+        "gaps": sum(1 for r in codex_rows if r["kind"] == "gap"),
+        "out": str(run_dir),
+    }
+    print(json.dumps(summary))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

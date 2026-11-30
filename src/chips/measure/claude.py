@@ -1,0 +1,165 @@
+"""Measure one Claude Code transcript: a session row plus one row per segment.
+
+A segment ends at ``/clear`` (recorded inline as a user entry carrying the
+``/clear`` command marker), at a compaction summary, or at the end of the file.
+Only counts, ids and the repo folder name leave this module: message text is
+inspected solely to recognise markers and is never copied.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path, PureWindowsPath
+from typing import Any
+
+_CLEAR_MARKER = "<command-name>/clear</command-name>"
+
+
+def _parse_ts(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _repo_name(cwd: object) -> str | None:
+    if not isinstance(cwd, str) or not cwd:
+        return None
+    return PureWindowsPath(cwd.replace("\\\\?\\", "")).name or None
+
+
+def _is_clear(content: object) -> bool:
+    if isinstance(content, str):
+        return _CLEAR_MARKER in content
+    if isinstance(content, list):
+        return any(
+            isinstance(part, dict) and part.get("type") == "text"
+            and _CLEAR_MARKER in (part.get("text") or "")
+            for part in content
+        )
+    return False
+
+
+def _is_typed_prompt(entry: dict, content: object) -> bool:
+    if entry.get("isMeta") or entry.get("isCompactSummary"):
+        return False
+    if isinstance(content, str):
+        return not content.startswith("<")
+    if isinstance(content, list):
+        return any(
+            isinstance(part, dict) and part.get("type") == "text"
+            and not (part.get("text") or "").startswith("<")
+            for part in content
+        )
+    return False
+
+
+def _context(usage: dict) -> int:
+    return (
+        int(usage.get("input_tokens") or 0)
+        + int(usage.get("cache_creation_input_tokens") or 0)
+        + int(usage.get("cache_read_input_tokens") or 0)
+    )
+
+
+def scan_claude_transcript(
+    path: Path, *, since: datetime, until: datetime | None = None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Return (session row, segment rows), or (None, []) when nothing is in the window."""
+    session_id = path.stem
+    seen: set[str] = set()
+    totals = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
+    peak = 0
+    user_prompts = clears = compactions = 0
+    repo: str | None = None
+    first = last = None
+    segments: list[dict[str, Any]] = []
+    seg_requests = 0
+    seg_last_context = 0
+
+    def close_segment(boundary: str) -> None:
+        nonlocal seg_requests, seg_last_context
+        if seg_requests == 0:
+            return
+        segments.append({
+            "kind": "claude_segment",
+            "session_id": session_id,
+            "segment_index": len(segments),
+            "boundary": boundary,
+            "requests_in_segment": seg_requests,
+            "context_tokens_at_boundary": seg_last_context,
+            "deferral_asked": None,
+        })
+        seg_requests = 0
+        seg_last_context = 0
+
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            ts = _parse_ts(entry.get("timestamp"))
+            if ts is None or ts < since or (until is not None and ts > until):
+                continue
+            first = first or ts
+            last = ts
+            repo = repo or _repo_name(entry.get("cwd"))
+            message = entry.get("message") or {}
+            if entry.get("isCompactSummary"):
+                compactions += 1
+                close_segment("compaction")
+                continue
+            kind = entry.get("type")
+            if kind == "assistant":
+                usage = message.get("usage")
+                message_id = str(message.get("id") or entry.get("uuid") or "")
+                if not isinstance(usage, dict) or message_id in seen:
+                    continue
+                seen.add(message_id)
+                totals["input"] += int(usage.get("input_tokens") or 0)
+                totals["cache_write"] += int(usage.get("cache_creation_input_tokens") or 0)
+                totals["cache_read"] += int(usage.get("cache_read_input_tokens") or 0)
+                totals["output"] += int(usage.get("output_tokens") or 0)
+                context = _context(usage)
+                peak = max(peak, context)
+                seg_requests += 1
+                seg_last_context = context
+            elif kind == "user":
+                content = message.get("content")
+                if _is_clear(content):
+                    clears += 1
+                    close_segment("clear")
+                elif _is_typed_prompt(entry, content):
+                    user_prompts += 1
+
+    if not seen:
+        return None, []
+    close_segment("end")
+    for segment in segments:
+        segment["repo"] = repo
+    context_total = totals["input"] + totals["cache_write"] + totals["cache_read"]
+    session = {
+        "kind": "claude_session",
+        "agent": "claude",
+        "session_id": session_id,
+        "repo": repo,
+        "start": first.isoformat() if first else None,
+        "end": last.isoformat() if last else None,
+        "requests": len(seen),
+        "user_prompts": user_prompts,
+        "clears": clears,
+        "compactions": compactions,
+        "input_tokens": totals["input"],
+        "cache_write_tokens": totals["cache_write"],
+        "cache_read_tokens": totals["cache_read"],
+        "output_tokens": totals["output"],
+        "context_tokens_total": context_total,
+        "peak_context_tokens": peak,
+        "subagent": "subagents" in path.parts,
+    }
+    return session, segments
