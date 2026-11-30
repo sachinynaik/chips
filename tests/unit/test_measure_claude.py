@@ -131,3 +131,81 @@ def test_segments_carry_their_boundary_timestamp(tmp_path):
     assert [s["boundary_ts"] for s in segments] == [
         "2026-11-30T10:05:00+00:00", "2026-11-30T10:06:00+00:00", "2026-11-30T10:06:01+00:00",
     ]
+
+
+# ── /clear starts a new transcript (CC 2.1.332, P0 S1): join by derived-from ──
+
+def _post_clear(tmp_path, name: str, derived: str | None) -> Path:
+    entries: list[dict] = [{"type": "session-owner", "sessionId": name}]
+    if derived is not None:
+        entries.append({"type": "derived-from", "v": 1, "sessionId": name,
+                        "sessions": [{"type": "claude_code_session", "id": derived, "via": "clear"}]})
+    entries += [
+        _user("2026-11-30T11:00:00Z", "<command-name>/clear</command-name>"),
+        _user("2026-11-30T11:00:01Z", "next task"),
+        _assistant("2026-11-30T11:00:02Z", f"{name}-m1", 5, 100, 0, 10),
+    ]
+    path = tmp_path / "projects" / "C--repo" / f"{name}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+    return path
+
+
+def test_post_clear_transcript_records_its_predecessor_and_not_a_clear_of_its_own(tmp_path):
+    session, segments = scan_claude_transcript(
+        _post_clear(tmp_path, "child", "parent-id"), since=SINCE, resolve=lambda cwd: (None, "unknown"),
+    )
+    assert (session["derived_from"], session["derived_via"], session["join"]) == (
+        "parent-id", "clear", "derived",
+    )
+    assert session["clears"] == 0
+    assert [s["boundary"] for s in segments] == ["end"]
+
+
+def test_post_clear_transcript_without_derived_from_is_unjoined_not_root(tmp_path):
+    session, _ = scan_claude_transcript(
+        _post_clear(tmp_path, "orphan", None), since=SINCE, resolve=lambda cwd: (None, "unknown"),
+    )
+    assert session["join"] == "unjoined"
+    assert session["derived_from"] is None
+
+
+def test_fresh_transcript_is_a_root(tmp_path):
+    session, _ = scan_claude_transcript(
+        _transcript(tmp_path), since=SINCE, resolve=lambda cwd: (None, "unknown"),
+    )
+    assert (session["join"], session["derived_from"]) == ("root", None)
+
+
+def test_linking_moves_the_clear_onto_the_predecessor(tmp_path):
+    from chips.measure.claude import link_clear_successors
+
+    parent, parent_segments = scan_claude_transcript(
+        _transcript(tmp_path), since=SINCE, resolve=lambda cwd: (None, "unknown"),
+    )
+    child, child_segments = scan_claude_transcript(
+        _post_clear(tmp_path, "child", "abc-session"), since=SINCE, resolve=lambda cwd: (None, "unknown"),
+    )
+    clears_before = parent["clears"]
+    gaps = link_clear_successors([parent, child], parent_segments + child_segments)
+
+    assert gaps == []
+    assert parent["clears"] == clears_before + 1
+    assert parent_segments[-1]["boundary"] == "clear"
+
+
+def test_linking_reports_unjoined_and_missing_predecessors_as_gaps(tmp_path):
+    from chips.measure.claude import link_clear_successors
+
+    orphan, orphan_segments = scan_claude_transcript(
+        _post_clear(tmp_path, "orphan", None), since=SINCE, resolve=lambda cwd: (None, "unknown"),
+    )
+    lost, lost_segments = scan_claude_transcript(
+        _post_clear(tmp_path, "lost", "not-scanned"), since=SINCE, resolve=lambda cwd: (None, "unknown"),
+    )
+    gaps = link_clear_successors([orphan, lost], orphan_segments + lost_segments)
+
+    assert sorted((g["scope_id"], g["missing"]) for g in gaps) == [
+        ("lost", "predecessor_session"), ("orphan", "derived_from"),
+    ]
+    assert all(g["kind"] == "gap" and g["source"] == "claude_transcript" for g in gaps)

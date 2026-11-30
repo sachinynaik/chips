@@ -21,7 +21,7 @@ _FIELDS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "claude_session": (frozenset(_COMMON | {
         "start", "end", "requests", "user_prompts", "clears", "compactions", "input_tokens",
         "cache_write_tokens", "cache_read_tokens", "output_tokens", "context_tokens_total",
-        "peak_context_tokens", "subagent",
+        "peak_context_tokens", "subagent", "derived_from", "derived_via", "join",
     }), frozenset({"kind", "session_id"})),
     "claude_segment": (frozenset(_COMMON | {
         "segment_index", "boundary", "boundary_ts", "requests_in_segment",

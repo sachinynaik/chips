@@ -85,6 +85,11 @@ def scan_claude_transcript(
     seg_requests = 0
     seg_last_context = 0
     last_request_ts: datetime | None = None
+    # CC 2.1.332: /clear starts a NEW transcript whose head carries a
+    # ``derived-from`` record naming the cleared session (via "clear").
+    derived_from: str | None = None
+    derived_via: str | None = None
+    clear_at_start = False
 
     def close_segment(boundary: str, at: datetime | None) -> None:
         nonlocal seg_requests, seg_last_context
@@ -110,6 +115,13 @@ def scan_claude_transcript(
             except ValueError:
                 continue
             if not isinstance(entry, dict):
+                continue
+            if entry.get("type") == "derived-from" and derived_from is None:
+                for source in entry.get("sessions") or []:
+                    if isinstance(source, dict) and isinstance(source.get("id"), str):
+                        derived_from = source["id"]
+                        derived_via = source.get("via") if isinstance(source.get("via"), str) else None
+                        break
                 continue
             ts = _parse_ts(entry.get("timestamp"))
             if ts is None or ts < since or (until is not None and ts > until):
@@ -144,6 +156,11 @@ def scan_claude_transcript(
             elif kind == "user":
                 content = message.get("content")
                 if _is_clear(content):
+                    if not seen:
+                        # The clear that created this transcript ended the
+                        # predecessor's segment, not one of ours.
+                        clear_at_start = True
+                        continue
                     clears += 1
                     close_segment("clear", ts)
                 elif _is_typed_prompt(entry, content):
@@ -176,5 +193,44 @@ def scan_claude_transcript(
         "context_tokens_total": context_total,
         "peak_context_tokens": peak,
         "subagent": "subagents" in path.parts,
+        "derived_from": derived_from,
+        "derived_via": derived_via,
+        "join": "derived" if derived_from else ("unjoined" if clear_at_start else "root"),
     }
     return session, segments
+
+
+def link_clear_successors(
+    sessions: list[dict[str, Any]], segments: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Attribute each clear to the session it ended; report unjoinable ones as gaps.
+
+    A successor born from ``/clear`` moves one clear onto its predecessor and
+    relabels the predecessor's final segment boundary from ``end`` to ``clear``.
+    """
+    by_id = {s["session_id"]: s for s in sessions}
+    last_segment: dict[str, dict[str, Any]] = {}
+    for segment in segments:
+        current = last_segment.get(segment["session_id"])
+        if current is None or segment["segment_index"] > current["segment_index"]:
+            last_segment[segment["session_id"]] = segment
+    gaps: list[dict[str, Any]] = []
+    for session in sessions:
+        if session.get("join") == "unjoined":
+            gaps.append({"kind": "gap", "source": "claude_transcript", "scope_id": session["session_id"],
+                         "missing": "derived_from",
+                         "reason": "transcript starts with /clear but has no derived-from record"})
+            continue
+        if session.get("derived_via") != "clear":
+            continue
+        parent = by_id.get(session["derived_from"])
+        if parent is None:
+            gaps.append({"kind": "gap", "source": "claude_transcript", "scope_id": session["session_id"],
+                         "missing": "predecessor_session",
+                         "reason": "derived-from names a session outside this scan"})
+            continue
+        parent["clears"] += 1
+        tail = last_segment.get(parent["session_id"])
+        if tail is not None and tail["boundary"] == "end":
+            tail["boundary"] = "clear"
+    return gaps

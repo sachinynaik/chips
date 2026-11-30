@@ -15,7 +15,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from chips.measure.claude import scan_claude_transcript
+from chips.measure.claude import link_clear_successors, scan_claude_transcript
 from chips.measure.codex import scan_codex
 from chips.measure.checkpoints import fill_checkpoints
 from chips.measure.writer import MeasurementRefused, validate_row, write_rows
@@ -80,6 +80,8 @@ def main(argv: list[str] | None = None) -> int:
             sessions.append(session)
             segments.extend(rows)
             request_times[session["session_id"]] = times
+    # /clear starts a new transcript; attribute each clear to the session it ended.
+    join_gaps_claude = link_clear_successors(sessions, segments)
     codex_rows = scan_codex(
         args.home / ".codex" / "state_5.sqlite",
         args.home / ".codex" / "thread_history_1.sqlite",
@@ -87,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     write_rows(run_dir, "claude_sessions", sessions)
     write_rows(run_dir, "claude_segments", segments)
+    write_rows(run_dir, "claude_join_gaps", join_gaps_claude)
     write_rows(run_dir, "codex", codex_rows)
     checkpoint_count = checkpoint_gap_count = 0
     if args.checkpoints is not None:
@@ -99,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
         "since": since.isoformat(),
         "claude_sessions": len(sessions),
         "claude_segments": len(segments),
+        "claude_join_gaps": len(join_gaps_claude),
         "claude_context_tokens": sum(s["context_tokens_total"] for s in sessions),
         "claude_requests": sum(s["requests"] for s in sessions),
         "codex_threads": sum(1 for r in codex_rows if r["kind"] == "codex_thread"),

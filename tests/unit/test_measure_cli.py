@@ -51,3 +51,26 @@ def test_invalid_and_temp_checkpoint_files_never_leak_content(tmp_path):
     assert rows == []
     assert [g["scope_id"] for g in gaps] == ["s1:1", "s1:2"]
     assert "SECRET_TEXT" not in json.dumps(gaps)
+
+
+def test_cli_links_clear_successors_and_writes_join_gaps(tmp_path, capsys):
+    from tests.unit.test_measure_claude import _post_clear
+
+    base = tmp_path / uuid.uuid4().hex
+    home = base / "home"
+    _transcript(home / ".claude")  # abc-session, ends with a plain "end" segment
+    _post_clear(home / ".claude", "child", "abc-session")
+    _post_clear(home / ".claude", "orphan", None)
+
+    out = base / "out"
+    assert main(["--out", str(out), "--home", str(home), "--since", "2026-01-01T00:00:00+00:00"]) == 0
+
+    run_dir = next(out.iterdir())
+    sessions = {r["session_id"]: r for r in map(json.loads, (run_dir / "claude_sessions.jsonl").read_text(encoding="utf-8").splitlines())}
+    assert sessions["child"]["join"] == "derived"
+    assert sessions["abc-session"]["clears"] == 2  # its own inline clear + the one that created "child"
+    segments = [json.loads(l) for l in (run_dir / "claude_segments.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [s["boundary"] for s in segments if s["session_id"] == "abc-session"][-1] == "clear"
+    gaps = [json.loads(l) for l in (run_dir / "claude_join_gaps.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(g["scope_id"], g["missing"]) for g in gaps] == [("orphan", "derived_from")]
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["claude_join_gaps"] == 1
