@@ -8,7 +8,7 @@ import psycopg
 from psycopg import sql
 
 from chips.compiler.learning_policy import DEFAULT_LEARNING_POLICY, LearningPolicy
-from chips.compiler.verification import VerificationResult
+from chips.compiler.verification import VerificationResult, is_chips_attested
 from chips.observability.metrics import observe_learning_recompute
 
 
@@ -53,7 +53,9 @@ class BriefLearningService:
                 hypothesis_payload_json,
                 learning_policy_payload,
             ) = self._normalize_learning_row(row)
-            if self._verification_outcome(verification_payload) != "accepted":
+            # Owner ruling 2026-11-30: only CHIPS-attested verification may feed
+            # learning; agent-claimed results (and legacy string rows) never do.
+            if not self._is_attested_acceptance(verification_payload):
                 continue
             policy = self._learning_policy(learning_policy_payload)
             retrieved_memories = self._load_json_list(retrieved_memories_json)
@@ -158,14 +160,13 @@ class BriefLearningService:
         )
 
     @staticmethod
-    def _verification_outcome(payload: object) -> str:
-        # Legacy tuple rows are retained for unit-level compatibility only;
-        # production queries below return versioned verifier payloads.
-        if isinstance(payload, str):
-            return payload
+    def _is_attested_acceptance(payload: object) -> bool:
         if not isinstance(payload, dict):
+            if isinstance(payload, str):
+                return False
             raise ValueError("stored learning replay reward inputs are malformed")
-        return VerificationResult.from_payload(payload).outcome
+        result = VerificationResult.from_payload(payload)
+        return result.outcome == "accepted" and is_chips_attested(result)
 
     @staticmethod
     def _learning_policy(payload: object) -> LearningPolicy:

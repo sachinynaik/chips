@@ -82,7 +82,9 @@ def test_recompute_reads_payload_for_accepted_hypothesis_only(conn) -> None:
                 status="passed",
                 source_artifact_ids=(f"mem:{memory_2}",),
             )
-        ]
+        ],
+        # Only CHIPS-attested results may feed learning (owner ruling 2026-11-30).
+        execution_metadata={"attested_by": "chips-verifier"},
     )
     decision_id = DecisionLogRepository(conn).record(
         brief_id=UUID(brief_id),

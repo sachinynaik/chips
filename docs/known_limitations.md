@@ -369,3 +369,29 @@ tasks are unaffected because they are not efficacy evidence.
 **Follow-up:** Before the pre-registered held-out evaluation (owner ruling D2, 2026-11-30): refuse
 `source_paths` that overlap the evaluation-truth changed paths, or drop the override for held-out runs,
 with a RED test that a leaked path is rejected.
+
+## L16 — Memory learning consumes nothing until CHIPS attests a verification result
+
+**Location:** `src/chips/compiler/learning.py` (`recompute`), `src/chips/compiler/verification.py`
+(`is_chips_attested`, `without_attestation`), `src/chips/mcp/modules/feedback.py`
+(`submit_verification_result`)
+**Status:** ACCEPTED 2026-11-30 (owner ruling: agent-claimed verification must not feed learning).
+**Behavior:** `recompute` reinforces memories only from accepted results carrying
+`execution_metadata.attested_by = chips-verifier`. The only entry point that records verification
+results today is the MCP tool, where the client chooses each check's status, so it strips that marker.
+No CHIPS-side producer sets it yet, so `cortex_memory_feedback_scores` stays empty and retrieval runs
+without learned adjustments. Rows recorded before 2026-11-30 carry no marker and are ignored too.
+**When it becomes a defect:** When learned adjustments are expected to change retrieval. Building the
+attested producer (status derived server-side from captured test/finding artifacts) is reward
+consumption, so it waits on the execution-ledger row for the Phase-3 verifier.
+
+## L17 — Served excerpt selection uses task-tuned heuristics (A1)
+
+**Location:** `src/chips/compiler/agent_brief.py` (`_focused_git_span`, `_selected_evidence`)
+**Status:** OPEN — scheduled for replacement by the contract-v0.2 pointer format (3d/3e).
+**Behavior:** For structural evidence longer than 1,200 characters, the agent projection picks a
+10-line excerpt by scoring `if` branches and calls against task words, with hand-picked stop lists
+("source", "tenant", "brief", …) and word stemming tuned on the September evaluation tasks. Every
+excerpt is still an exact, Git-proved span; the risk is that it shows the wrong part of a function.
+**When it becomes a defect:** Any held-out evaluation. Heuristics tuned on the calibration tasks can
+favour those tasks. The held-out run must not start until A1 is replaced (2026-11-30 plan).

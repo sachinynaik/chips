@@ -225,3 +225,24 @@ def validate_source_artifacts(
                     f"verification check {check.check_id!r} cites unresolved artifact "
                     f"{artifact_id!r}"
                 )
+
+
+# Owner ruling 2026-11-30: only verification CHIPS itself attests may feed the
+# learning loop. Client-submitted results (MCP submit_verification_result) carry
+# client-chosen check statuses, so the attestation marker is stripped on entry.
+ATTESTED_BY_KEY = "attested_by"
+ATTESTED_BY_VERIFIER = "chips-verifier"
+
+
+def is_chips_attested(result: VerificationResult) -> bool:
+    return dict(result.execution_metadata).get(ATTESTED_BY_KEY) == ATTESTED_BY_VERIFIER
+
+
+def without_attestation(result: VerificationResult) -> VerificationResult:
+    """Drop any attestation a client supplied; CHIPS-side producers add their own."""
+    if ATTESTED_BY_KEY not in dict(result.execution_metadata):
+        return result
+    return VerificationResult.from_checks(
+        result.checks,
+        execution_metadata={k: v for k, v in result.execution_metadata if k != ATTESTED_BY_KEY},
+    )

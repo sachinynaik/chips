@@ -11,7 +11,11 @@ from chips.compiler.learning_replay_repository import LearningReplayRepository
 from chips.compiler.brief_evidence_bundle_repository import BriefEvidenceBundleRepository
 from chips.compiler.brief_review_repository import BriefReviewRepository
 from chips.compiler.models import BriefReview, BriefReviewVerdict
-from chips.compiler.verification import VerificationResult, validate_source_artifacts
+from chips.compiler.verification import (
+    VerificationResult,
+    validate_source_artifacts,
+    without_attestation,
+)
 from chips.memory.outcome_repository import BriefOutcomeRepository, OutcomeValue
 from chips.verifier.artifact_repository import VerificationArtifactRepository
 from chips.verifier.brief_artifact_repository import BriefVerificationArtifactRepository
@@ -100,7 +104,10 @@ class FeedbackModule:
         require_tenant(tenant_id)
         conn = self._conn_factory()
         try:
-            verification_result = VerificationResult.from_payload(verification_payload)
+            # Client-chosen statuses: strip any attestation so it can never feed learning.
+            verification_result = without_attestation(
+                VerificationResult.from_payload(verification_payload)
+            )
             resolver = self._lossless_artifact_resolver
             if resolver is None:
                 bundle = BriefEvidenceBundleRepository(conn).get_for_brief(

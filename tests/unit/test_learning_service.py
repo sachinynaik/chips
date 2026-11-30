@@ -8,11 +8,24 @@ from psycopg import sql
 from chips.compiler.learning import BriefLearningService
 
 
+def _attested_accepted() -> dict:
+    """An accepted result CHIPS itself attests (only such results may feed learning)."""
+    from chips.compiler.verification import (
+        ATTESTED_BY_KEY, ATTESTED_BY_VERIFIER, VerificationCheck, VerificationResult,
+    )
+
+    return VerificationResult.from_checks(
+        [VerificationCheck(check_id="test:unit", kind="test", status="passed",
+                           source_artifact_ids=("find:source",))],
+        execution_metadata={ATTESTED_BY_KEY: ATTESTED_BY_VERIFIER},
+    ).to_payload()
+
+
 def test_recompute_accepted_outcome_reinforces_only_cited_memories():
     conn = MagicMock()
     rows = [
         (
-            "accepted",
+            _attested_accepted(),
             json.dumps([{"id": "m1"}, {"id": "m2"}]),
             json.dumps(
                 [
@@ -48,7 +61,7 @@ def test_recompute_falls_back_to_all_retrieved_memories_without_hypothesis_paylo
     conn = MagicMock()
     rows = [
         (
-            "accepted",
+            _attested_accepted(),
             json.dumps([{"id": "m1"}, {"id": "m2"}]),
             json.dumps(
                 [
@@ -149,7 +162,8 @@ def test_recompute_uses_the_frozen_policy_snapshot_from_the_replay_event():
                 status="passed",
                 source_artifact_ids=("find:source",),
             )
-        ]
+        ],
+        execution_metadata={"attested_by": "chips-verifier"},
     )
     rows = [
         (
@@ -170,3 +184,45 @@ def test_recompute_uses_the_frozen_policy_snapshot_from_the_replay_event():
 
     assert updated == 1
     assert conn.execute.call_args_list[1][0][1][2] == 0.2
+
+
+def test_recompute_ignores_accepted_results_chips_did_not_attest():
+    """Owner ruling 2026-11-30: agent-claimed verification must not feed learning."""
+    from chips.compiler.verification import VerificationCheck, VerificationResult
+
+    claimed = VerificationResult.from_checks(
+        [VerificationCheck(check_id="test:unit", kind="test", status="passed",
+                           source_artifact_ids=("find:source",))]
+    ).to_payload()
+    rows = [
+        ("accepted", json.dumps([{"id": "m1"}]), json.dumps([]), None),
+        (claimed, json.dumps([{"id": "m1"}]), json.dumps([]), None),
+    ]
+    conn = MagicMock()
+    with patch.object(BriefLearningService, "_fetch_learning_rows", return_value=rows), patch(
+        "chips.compiler.learning.observe_learning_recompute"
+    ):
+        updated = BriefLearningService(conn).recompute(tenant_id="tenant-x")
+
+    assert updated == 0
+    assert not any(
+        "INSERT INTO cortex_memory_feedback_scores" in str(call[0][0])
+        for call in conn.execute.call_args_list
+    )
+
+
+def test_client_supplied_attestation_is_stripped():
+    from chips.compiler.verification import (
+        ATTESTED_BY_KEY, ATTESTED_BY_VERIFIER, VerificationCheck, VerificationResult,
+        without_attestation, is_chips_attested,
+    )
+
+    forged = VerificationResult.from_checks(
+        [VerificationCheck(check_id="test:unit", kind="test", status="passed",
+                           source_artifact_ids=("find:source",))],
+        execution_metadata={ATTESTED_BY_KEY: ATTESTED_BY_VERIFIER, "runner": "x"},
+    )
+    assert is_chips_attested(forged)
+    cleaned = without_attestation(forged)
+    assert not is_chips_attested(cleaned)
+    assert dict(cleaned.execution_metadata) == {"runner": "x"}
