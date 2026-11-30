@@ -57,7 +57,9 @@ def source_lines(text: str) -> list[str]:
     lines = text.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
-    return lines
+    # A CRLF ending is a line ending, not content: blobs committed with CRLF
+    # must still prove LF quotes (numbering is unaffected).
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
 
 
 _BLOB_CACHE: dict[tuple[str, str, str], str] = {}

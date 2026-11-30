@@ -59,3 +59,23 @@ def test_blob_at_a_full_revision_is_fetched_once_across_proofs(tmp_path, monkeyp
         assert _proves_exact_span(item, root) is True
 
     assert sum(1 for cmd in calls if "show" in cmd) == 1
+
+
+def test_crlf_blob_lines_prove_lf_quotes(tmp_path):
+    """A blob committed with CRLF endings must still prove its lines (CR is not content)."""
+    root = tmp_path / uuid.uuid4().hex
+    root.mkdir(parents=True)
+    (root / "m.py").write_bytes(b"def a():\r\n    return 1\r\n")
+    for args in (["init", "-q"], ["config", "core.autocrlf", "false"], ["add", "m.py"],
+                 ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "m"]):
+        subprocess.run(["git", "-C", str(root), *args], check=True)
+    head = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    quote = "def a():\n    return 1"
+    item = EvidenceItem(
+        evidence_id="struct:m.py:a", kind="structural", label="a", text=quote, weight=0.0,
+        refs={"evidence_refs": [{"revision": head, "path": "m.py",
+                                 "start_line": 1, "end_line": 2, "quote": quote}]},
+    )
+
+    assert _proves_exact_span(item, root) is True
