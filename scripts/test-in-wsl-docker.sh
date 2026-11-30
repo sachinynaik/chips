@@ -42,7 +42,7 @@ docker run --rm --network host \
   -e CHIPS_TEST_TMP_ROOT=/tmp/chips-pytest \
   -e CHIPS_REQUIRE_OTEL=1 \
   python:3.13-bookworm bash -euc '
-pip install -q uv
+pip install -q "uv==0.13.8"  # pinned: >=2 weeks old (2026-11-12); bump deliberately
 uv sync --extra dev
 # Migrate the shared DB once (tests/unit and tests/compiler no-op apply_migrations
 # but still open a real conn). Mirrors the CI workflow step.
