@@ -70,7 +70,8 @@ def test_supersede_constraint_calls_tenant_scoped_repository(monkeypatch):
     }
 
 
-def test_review_retire_suggestion_blocks_retire_when_verifier_is_not_ready(monkeypatch):
+def test_review_retire_suggestion_is_advisory_when_verifier_is_not_ready(monkeypatch):
+    """Owner ruling 2026-11-30: the shadow verifier label is advice, never a block."""
     suggestion = _suggestion(verifier_status="unknown")
     review_calls: list[tuple[str, str | None]] = []
 
@@ -100,14 +101,13 @@ def test_review_retire_suggestion_blocks_retire_when_verifier_is_not_ready(monke
     )
 
     assert result == {
-        "status": "blocked",
+        "status": "ok",
         "suggestion_id": str(suggestion.id),
-        "reviewed": False,
+        "reviewed": True,
         "resolution": "retired",
         "retire_readiness": "hold",
-        "reason": "retire_not_ready",
     }
-    assert review_calls == []
+    assert review_calls == [("retired", "tenant-x")]
 
 
 def test_review_retire_suggestion_allows_retire_when_verifier_is_ready(monkeypatch):

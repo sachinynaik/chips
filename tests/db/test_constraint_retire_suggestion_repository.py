@@ -188,7 +188,7 @@ def test_review_retire_suggestion_retires_when_verifier_is_good(conn):
     assert constraint_status == ("superseded",)
 
 
-def test_review_retire_suggestion_blocks_retire_when_verifier_is_bad(conn):
+def test_review_retire_suggestion_is_advisory_when_verifier_is_bad(conn):
     tenant_id = str(uuid4())
     suggestion_id, constraint_id = _enqueue_retire_suggestion(
         conn,
@@ -204,22 +204,16 @@ def test_review_retire_suggestion_blocks_retire_when_verifier_is_bad(conn):
         tenant_id=tenant_id,
     )
 
+    # Advisory only (owner ruling 2026-11-30): reported, never blocking.
     assert result == {
-        "status": "blocked",
+        "status": "ok",
         "suggestion_id": str(suggestion_id),
-        "reviewed": False,
+        "reviewed": True,
         "resolution": "retired",
         "retire_readiness": "do_not_retire",
-        "reason": "retire_not_ready",
     }
-    row = ConstraintRetireSuggestionRepository(conn).list(
-        status="pending",
-        tenant_id=tenant_id,
-    )[0]
-    assert row.id == suggestion_id
-    assert row.status == "pending"
     constraint_status = conn.execute(
         "SELECT status FROM cortex_constraints WHERE id = %s",
         (str(constraint_id),),
     ).fetchone()
-    assert constraint_status == ("active",)
+    assert constraint_status != ("active",)

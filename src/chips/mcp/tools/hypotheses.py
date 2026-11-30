@@ -243,17 +243,8 @@ def review_constraint_candidate(
             if candidate is not None
             else None
         )
-        if resolution == "promoted" and promotion_readiness == "do_not_promote":
-            return {
-                "status": "blocked",
-                "candidate_id": candidate_id,
-                "reviewed": False,
-                "resolution": resolution,
-                "promoted_constraint_id": None,
-                "created_constraint": False,
-                "promotion_readiness": promotion_readiness,
-                "reason": "promotion_not_ready",
-            }
+        # Advisory only (owner ruling 2026-11-30): promotion_readiness comes
+        # from the shadow durability verifier and never blocks the reviewer.
         if resolution == "promoted" and promoted_constraint_uuid is not None:
             if candidate is None or candidate.status != "pending":
                 reviewed = False

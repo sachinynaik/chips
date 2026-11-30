@@ -249,7 +249,7 @@ def test_review_constraint_candidate_auto_promotes_to_active_constraint(conn):
     )
 
 
-def test_review_constraint_candidate_blocks_promotion_when_verifier_is_good(conn):
+def test_review_constraint_candidate_promotion_is_advisory_when_verifier_is_good(conn):
     tenant_id = str(uuid4())
     brief_id = uuid4()
     _insert_brief(
@@ -277,20 +277,13 @@ def test_review_constraint_candidate_blocks_promotion_when_verifier_is_good(conn
         tenant_id=tenant_id,
     )
 
-    assert result == {
-        "status": "blocked",
-        "candidate_id": str(candidate_id),
-        "reviewed": False,
-        "resolution": "promoted",
-        "promoted_constraint_id": None,
-        "created_constraint": False,
-        "promotion_readiness": "do_not_promote",
-        "reason": "promotion_not_ready",
-    }
-    row = repo.list(status="pending", tenant_id=tenant_id)[0]
-    assert row.status == "pending"
-    assert row.promoted_constraint_id is None
-    assert ConstraintRepository(conn).for_scope("checkout", tenant_id=tenant_id) == []
+    # Advisory only (owner ruling 2026-11-30): reported, never blocking.
+    assert result["status"] == "ok"
+    assert result["reviewed"] is True
+    assert result["promotion_readiness"] == "do_not_promote"
+    assert "reason" not in result
+    assert repo.list(status="pending", tenant_id=tenant_id) == []
+    assert len(ConstraintRepository(conn).for_scope("checkout", tenant_id=tenant_id)) == 1
 
 
 def test_review_constraint_candidate_promotes_when_verifier_is_bad(conn):

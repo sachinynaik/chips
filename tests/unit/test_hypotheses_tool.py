@@ -474,9 +474,10 @@ def test_review_constraint_candidate_accepts_an_active_tenant_scoped_constraint_
     conn.commit.assert_called_once()
 
 
-def test_review_constraint_candidate_blocks_promotion_when_verifier_says_do_not_promote(
+def test_review_constraint_candidate_promotion_is_advisory_when_verifier_says_do_not_promote(
     monkeypatch,
 ):
+    """Owner ruling 2026-11-30: the shadow verifier label is advice, never a block."""
     conn = MagicMock()
     candidate = QueuedConstraintCandidate(
         id=uuid4(),
@@ -504,14 +505,16 @@ def test_review_constraint_candidate_blocks_promotion_when_verifier_says_do_not_
             return candidate
 
         def review(self, cid, **kwargs):
-            raise AssertionError("should not review a do_not_promote candidate")
+            return True
+
+    created = uuid4()
 
     class FakeConstraintRepo:
         def __init__(self, conn):
             self.conn = conn
 
         def add_with_status(self, **kwargs):
-            raise AssertionError("should not create a constraint")
+            return created, True
 
     monkeypatch.setattr("chips.mcp.tools.hypotheses.ConstraintCandidateRepository", FakeRepo)
     monkeypatch.setattr("chips.mcp.tools.hypotheses.ConstraintRepository", FakeConstraintRepo)
@@ -524,17 +527,15 @@ def test_review_constraint_candidate_blocks_promotion_when_verifier_says_do_not_
     )
 
     assert result == {
-        "status": "blocked",
+        "status": "ok",
         "candidate_id": str(candidate.id),
-        "reviewed": False,
+        "reviewed": True,
         "resolution": "promoted",
-        "promoted_constraint_id": None,
-        "created_constraint": False,
+        "promoted_constraint_id": str(created),
+        "created_constraint": True,
         "promotion_readiness": "do_not_promote",
-        "reason": "promotion_not_ready",
     }
-    conn.commit.assert_not_called()
-    conn.rollback.assert_not_called()
+    conn.commit.assert_called_once()
 
 
 def test_review_constraint_candidate_reports_existing_constraint_when_dedup_reuses_row(monkeypatch):

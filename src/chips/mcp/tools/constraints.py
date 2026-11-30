@@ -197,16 +197,10 @@ def review_retire_suggestion(
             "resolution": resolution,
             "retire_readiness": None,
         }
+    # Advisory only (owner ruling 2026-11-30): the readiness label comes from
+    # the shadow durability verifier, which must not feed enforcement. It is
+    # reported to the reviewer and never blocks the human's decision.
     retire_readiness = classify_retire_readiness(suggestion)
-    if resolution == "retired" and retire_readiness != "ready":
-        return {
-            "status": "blocked",
-            "suggestion_id": suggestion_id,
-            "reviewed": False,
-            "resolution": resolution,
-            "retire_readiness": retire_readiness,
-            "reason": "retire_not_ready",
-        }
     reviewed = repo.review(
         UUID(suggestion_id),
         resolution=resolution,
