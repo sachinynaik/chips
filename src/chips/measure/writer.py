@@ -24,8 +24,8 @@ _FIELDS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
         "peak_context_tokens", "subagent",
     }), frozenset({"kind", "session_id"})),
     "claude_segment": (frozenset(_COMMON | {
-        "segment_index", "boundary", "requests_in_segment", "context_tokens_at_boundary",
-        "deferral_asked",
+        "segment_index", "boundary", "boundary_ts", "requests_in_segment",
+        "context_tokens_at_boundary", "deferral_asked",
     }), frozenset({"kind", "session_id", "segment_index", "boundary"})),
     "codex_thread": (frozenset(_COMMON | {
         "thread_id", "model", "created_epoch", "updated_epoch", "tokens_used_total", "turns",
@@ -35,7 +35,7 @@ _FIELDS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
             frozenset({"kind", "source", "scope_id", "missing", "reason"})),
     "checkpoint": (frozenset(_COMMON | {
         "ts", "context_tokens", "requests_since_clear", "deferral_asked", "brief_served",
-        "brief_tokens", "brief_id",
+        "brief_tokens", "brief_id", "filled_from", "requests_after_checkpoint",
     }), frozenset({
         "kind", "agent", "session_id", "ts", "context_tokens", "requests_since_clear",
         "deferral_asked", "brief_served",

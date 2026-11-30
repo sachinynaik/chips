@@ -67,8 +67,13 @@ Resolver = Callable[[str | None], tuple[str | None, str]]
 def scan_claude_transcript(
     path: Path, *, since: datetime, until: datetime | None = None,
     resolve: Resolver = resolve_repo,
+    request_times: list[str] | None = None,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-    """Return (session row, segment rows), or (None, []) when nothing is in the window."""
+    """Return (session row, segment rows), or (None, []) when nothing is in the window.
+
+    ``request_times``, when given, collects each counted request's ISO timestamp
+    for in-memory joins (checkpoint deferral counts). It is never written out.
+    """
     session_id = path.stem
     seen: set[str] = set()
     totals = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
@@ -79,8 +84,9 @@ def scan_claude_transcript(
     segments: list[dict[str, Any]] = []
     seg_requests = 0
     seg_last_context = 0
+    last_request_ts: datetime | None = None
 
-    def close_segment(boundary: str) -> None:
+    def close_segment(boundary: str, at: datetime | None) -> None:
         nonlocal seg_requests, seg_last_context
         if seg_requests == 0:
             return
@@ -89,6 +95,7 @@ def scan_claude_transcript(
             "session_id": session_id,
             "segment_index": len(segments),
             "boundary": boundary,
+            "boundary_ts": at.isoformat() if at else None,
             "requests_in_segment": seg_requests,
             "context_tokens_at_boundary": seg_last_context,
             "deferral_asked": None,
@@ -114,7 +121,7 @@ def scan_claude_transcript(
             message = entry.get("message") or {}
             if entry.get("isCompactSummary"):
                 compactions += 1
-                close_segment("compaction")
+                close_segment("compaction", ts)
                 continue
             kind = entry.get("type")
             if kind == "assistant":
@@ -131,17 +138,20 @@ def scan_claude_transcript(
                 peak = max(peak, context)
                 seg_requests += 1
                 seg_last_context = context
+                last_request_ts = ts
+                if request_times is not None:
+                    request_times.append(ts.isoformat())
             elif kind == "user":
                 content = message.get("content")
                 if _is_clear(content):
                     clears += 1
-                    close_segment("clear")
+                    close_segment("clear", ts)
                 elif _is_typed_prompt(entry, content):
                     user_prompts += 1
 
     if not seen:
         return None, []
-    close_segment("end")
+    close_segment("end", last_request_ts)
     repo, resolved_by = resolve(cwd)
     for segment in segments:
         segment["repo"] = repo

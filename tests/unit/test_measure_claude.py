@@ -121,3 +121,13 @@ def test_unresolved_repo_is_empty_not_the_folder_name(tmp_path):
     )
 
     assert (session["repo"], session["repo_resolved_by"]) == (None, "unknown")
+
+
+def test_segments_carry_their_boundary_timestamp(tmp_path):
+    _, segments = scan_claude_transcript(
+        _transcript(tmp_path), since=SINCE, resolve=lambda cwd: (None, "unknown"),
+    )
+
+    assert [s["boundary_ts"] for s in segments] == [
+        "2026-11-30T10:05:00+00:00", "2026-11-30T10:06:00+00:00", "2026-11-30T10:06:01+00:00",
+    ]
