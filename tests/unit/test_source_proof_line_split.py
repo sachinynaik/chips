@@ -34,3 +34,28 @@ def test_span_after_a_form_feed_line_is_proved_by_newline_numbering(tmp_path):
     )
 
     assert _proves_exact_span(item, root) is True
+
+
+def test_blob_at_a_full_revision_is_fetched_once_across_proofs(tmp_path, monkeypatch):
+    """A3: git spawns per brief are bounded; immutable blobs are memoized."""
+    import chips.compiler.source_proof as source_proof
+
+    root, head = _repo(tmp_path)
+    calls = []
+    real_run = subprocess.run
+
+    def counting_run(cmd, *args, **kwargs):
+        calls.append(cmd)
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(source_proof.subprocess, "run", counting_run)
+    quote = "def b():\n    return 2"
+    for index in range(3):
+        item = EvidenceItem(
+            evidence_id=f"struct:m.py:b{index}", kind="structural", label="b", text=quote, weight=0.0,
+            refs={"evidence_refs": [{"revision": head, "path": "m.py",
+                                     "start_line": 5, "end_line": 6, "quote": quote}]},
+        )
+        assert _proves_exact_span(item, root) is True
+
+    assert sum(1 for cmd in calls if "show" in cmd) == 1

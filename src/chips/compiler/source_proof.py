@@ -60,9 +60,32 @@ def source_lines(text: str) -> list[str]:
     return lines
 
 
+_BLOB_CACHE: dict[tuple[str, str, str], str] = {}
+_BLOB_CACHE_LIMIT = 512
+
+
 def _git_blob(repo_root: Path, revision: str, path: str) -> str | None:
+    """Return the UTF-8 blob at a full revision; successes are memoized (A3).
+
+    A blob addressed by a full commit SHA and path is immutable, so a cached
+    success can never go stale. Failures are not cached: the revision may be
+    fetched later.
+    """
     if not _REVISION.fullmatch(revision) or not is_admissible_repository_path(path):
         return None
+    key = (str(repo_root.resolve()), revision, path)
+    cached = _BLOB_CACHE.get(key)
+    if cached is not None:
+        return cached
+    blob = _read_git_blob(repo_root, revision, path)
+    if blob is not None:
+        if len(_BLOB_CACHE) >= _BLOB_CACHE_LIMIT:
+            _BLOB_CACHE.pop(next(iter(_BLOB_CACHE)))
+        _BLOB_CACHE[key] = blob
+    return blob
+
+
+def _read_git_blob(repo_root: Path, revision: str, path: str) -> str | None:
     try:
         result = subprocess.run(
             ["git", "-C", str(repo_root), "show", f"{revision}:{path}"],
