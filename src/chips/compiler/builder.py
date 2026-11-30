@@ -4,7 +4,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import time
 import uuid
 from collections.abc import Sequence
@@ -47,7 +46,7 @@ from chips.compiler.retrieval import (
     retrieve_related_tests,
 )
 from chips.compiler.structural import retrieve_structural
-from chips.compiler.task_anchors import resolve_task_anchor_files
+from chips.compiler.task_anchors import resolve_task_anchor_files, tiered_anchor_names
 from chips.compiler.source_proof import current_clean_revision
 from chips.harvester.embedding import TextEmbedder, embedding_space_identity
 from chips.harvester.repository_scope import RepositoryScope
@@ -610,9 +609,9 @@ class BriefBuilder:
             # each file; the AST layer ignores names that are not real symbols.
             structural_anchor_names = task_anchor_names
             if files and task:
-                structural_anchor_names = list(dict.fromkeys(
-                    re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", task)
-                ))
+                # A2: code-shaped terms when the task has any, so plain words
+                # like "run" or "main" cannot outrank a symbol the task names.
+                structural_anchor_names = tiered_anchor_names(task)
 
             # Structural retrieval remains available under a governor shortcut so
             # current-source anchors can prove the shortcut is safe.

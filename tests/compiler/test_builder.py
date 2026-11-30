@@ -47,11 +47,28 @@ def test_build_passes_replay_root_to_structural_retrieval(conn, tmp_path):
             repo_root=tmp_path,
         )
 
-    assert structural.call_count == 2
-    # Task words are tried as symbol anchors first; when none names a real
+    # With no code-shaped term, task words are tried; when none names a real
     # symbol, the unanchored first-declarations fallback must still run.
+    assert structural.call_count == 2
     assert structural.call_args_list[0] == call(
         ["src/auth.py"], base_path=tmp_path, anchor_names=["fix", "the", "login", "crash"],
+    )
+    assert structural.call_args_list[-1] == call(["src/auth.py"], base_path=tmp_path)
+
+
+def test_build_tries_code_shaped_task_symbols_then_falls_back(conn, tmp_path):
+    with patch("chips.compiler.builder.retrieve_structural", return_value=[]) as structural:
+        BriefBuilder(conn, _make_embedder(), _make_compressor()).build(
+            "fix the crash in authenticate_user",
+            files=["src/auth.py"],
+            repo_root=tmp_path,
+        )
+
+    assert structural.call_count == 2
+    # A code-shaped task symbol is tried first; when it names no real symbol,
+    # the unanchored first-declarations fallback must still run.
+    assert structural.call_args_list[0] == call(
+        ["src/auth.py"], base_path=tmp_path, anchor_names=["authenticate_user"],
     )
     assert structural.call_args_list[-1] == call(["src/auth.py"], base_path=tmp_path)
 

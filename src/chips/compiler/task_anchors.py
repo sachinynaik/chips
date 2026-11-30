@@ -43,6 +43,43 @@ def _explicit_identifiers(task: str) -> tuple[str, ...]:
     return tuple(identifiers)
 
 
+def _is_camel_identifier(identifier: str) -> bool:
+    return (
+        identifier[:1].islower()
+        and any(char.isupper() for char in identifier[1:])
+    )
+
+
+def task_words(task: str) -> tuple[str, ...]:
+    """Every identifier-shaped task term, in task order (the weaker anchor tier)."""
+    return tuple(dict.fromkeys(_IDENTIFIER.findall(task)))
+
+
+def tiered_anchor_names(task: str) -> list[str]:
+    """Code-shaped terms when the task has any, else every word (A2)."""
+    return list(code_shaped_identifiers(task) or task_words(task))
+
+
+def code_shaped_identifiers(task: str) -> tuple[str, ...]:
+    """Task terms shaped like code (snake_case, PascalCase, camelCase), in task order.
+
+    Plain words ("run", "main", "test") never qualify, so they cannot outrank a
+    real symbol the task names. camelCase is included because TypeScript and
+    Dart symbols use it.
+    """
+    identifiers: list[str] = []
+    for identifier in _IDENTIFIER.findall(task):
+        if (
+            "_" not in identifier.strip("_")
+            and not _is_pascal_identifier(identifier)
+            and not _is_camel_identifier(identifier)
+        ):
+            continue
+        if identifier not in identifiers:
+            identifiers.append(identifier)
+    return tuple(identifiers)
+
+
 def _is_pascal_identifier(identifier: str) -> bool:
     return (
         identifier[:1].isupper()

@@ -16,6 +16,7 @@ from typing import Any
 from chips.compiler.file_selection import FileSelection
 from chips.compiler.models import ContextBrief, EvidenceItem, SourceStatus
 from chips.compiler.source_proof import source_lines
+from chips.compiler.task_anchors import code_shaped_identifiers, task_words
 
 
 AGENT_BRIEF_PROJECTION_SCHEMA_VERSION = 2
@@ -149,16 +150,18 @@ def _selected_evidence(brief: ContextBrief, limit: int) -> list[EvidenceItem]:
     """Favor a task-named source symbol and one source-backed memory."""
     assert brief.evidence_bundle is not None
     items = brief.evidence_bundle.evidence
-    task_identifiers = {
-        name.casefold() for name in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", brief.task)
-    }
-    direct = sorted(
-        (
-            item for item in items
-            if item.kind == "structural"
-            and item.evidence_id.rsplit(":", 1)[-1].casefold() in task_identifiers
-        ),
-        key=lambda item: (-item.weight, item.evidence_id),
+    structural = [item for item in items if item.kind == "structural"]
+
+    def named_by(names: set[str]) -> list[EvidenceItem]:
+        return sorted(
+            (item for item in structural if item.evidence_id.rsplit(":", 1)[-1].casefold() in names),
+            key=lambda item: (-item.weight, item.evidence_id),
+        )
+
+    # A2: code-shaped task terms win; plain words count only when no
+    # code-shaped term names a symbol, so "run" cannot outrank resolve_brief.
+    direct = named_by({name.casefold() for name in code_shaped_identifiers(brief.task)}) or named_by(
+        {name.casefold() for name in task_words(brief.task)}
     )
     memories = sorted(
         (item for item in items if item.kind == "memory" and item.refs.get("evidence_refs")),
