@@ -109,3 +109,52 @@ def test_label_returns_unknown_when_brief_row_missing():
     result = verifier._label(_entry())
 
     assert result == {"status": "unknown", "reason": "brief_not_found"}
+
+
+# ── V2: provisional unknown labels are not persisted, so rows are relabelled ──
+
+def _run_once_with(label: dict, brief_row, *, days_after: int):
+    conn = MagicMock()
+    conn.execute.return_value.fetchone.return_value = brief_row
+    verifier = Verifier(conn, now_fn=lambda: T0 + timedelta(days=days_after))
+    verifier._repo = MagicMock(**{"set_verifier_outcome.return_value": True})
+    with patch.object(Verifier, "_unlabeled", return_value=[_entry()]), patch.object(
+        Verifier, "_label", return_value=label
+    ):
+        count = verifier.run_once(tenant_id="tenant-x")
+    return count, verifier._repo.set_verifier_outcome
+
+
+def test_immature_window_label_is_not_persisted():
+    count, persist = _run_once_with(
+        {"status": "unknown", "reason": "window_not_matured"}, (T0, ["src/a.py"]), days_after=3,
+    )
+    assert count == 0
+    persist.assert_not_called()
+
+
+def test_missing_outcome_files_stay_provisional_while_the_window_is_open():
+    count, persist = _run_once_with(
+        {"status": "unknown", "reason": "no_outcome_files"}, (T0, []), days_after=3,
+    )
+    assert count == 0
+    persist.assert_not_called()
+
+
+def test_missing_outcome_files_become_final_after_the_window():
+    count, persist = _run_once_with(
+        {"status": "unknown", "reason": "no_outcome_files"}, (T0, []), days_after=30,
+    )
+    assert count == 1
+    persist.assert_called_once()
+
+
+@pytest.mark.parametrize("label", [
+    {"status": "good", "reason": "stable_through_window"},
+    {"status": "unknown", "reason": "brief_not_found"},
+    {"status": "unknown", "reason": "invalid_brief_timestamp"},
+])
+def test_final_labels_are_persisted(label):
+    count, persist = _run_once_with(label, (T0, ["src/a.py"]), days_after=30)
+    assert count == 1
+    persist.assert_called_once()

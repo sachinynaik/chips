@@ -44,6 +44,9 @@ class Verifier:
         count = 0
         for entry in self._unlabeled(tenant_id=tenant_id):
             outcome = self._label(entry)
+            if self._is_provisional(entry, outcome):
+                # V2: leave verifier_outcome NULL so a later run relabels it.
+                continue
             if self._repo.set_verifier_outcome(
                 entry.id, outcome, tenant_id=tenant_id
             ):
@@ -64,6 +67,25 @@ class Verifier:
             tuple(scoped.params),
         ).fetchall()
         return [DecisionLogRepository._row_to_entry(r) for r in rows]
+
+    def _is_provisional(self, entry: DecisionLogEntry, outcome: dict) -> bool:
+        """An unknown label that time can still resolve must not be persisted.
+
+        ``set_verifier_outcome`` writes only once (NULL rows), so persisting
+        ``window_not_matured`` — or ``no_outcome_files`` while edited files may
+        still be recorded inside the window — would freeze the row at unknown.
+        """
+        reason = outcome.get("reason")
+        if outcome.get("status") != "unknown":
+            return False
+        if reason == "window_not_matured":
+            return True
+        if reason != "no_outcome_files":
+            return False
+        brief = self._brief_context(entry)
+        if brief is None or brief[0] is None:
+            return False
+        return self._now_fn() < brief[0] + timedelta(days=self._window_days)
 
     def _label(self, entry: DecisionLogEntry) -> dict:
         """STEP 2: durability shadow rule over stored brief outcome files.
