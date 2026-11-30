@@ -39,13 +39,10 @@ docker run --rm --network host \
   -v chips-uv-cache:/root/.cache/uv \
   -e CHIPS_TEST_DB_URL="${DBURL}" \
   -e TMPDIR=/tmp \
+  -e CHIPS_TEST_TMP_ROOT=/tmp/chips-pytest \
   -e CHIPS_REQUIRE_OTEL=1 \
   python:3.13-bookworm bash -euc '
 pip install -q uv
-# Tests create throwaway git repos under /app/.pytest_tmp (tests/conftest.py),
-# a Windows bind mount whose owner differs from container root, so git refuses
-# them as "dubious ownership". Trust paths only inside this --rm container.
-git config --global --add safe.directory "*"
 uv sync --extra dev
 # Migrate the shared DB once (tests/unit and tests/compiler no-op apply_migrations
 # but still open a real conn). Mirrors the CI workflow step.

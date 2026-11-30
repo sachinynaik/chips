@@ -28,7 +28,11 @@ from chips.testing.db_harness import (
 POSTGRES_IMAGE = "pgvector/pgvector:pg16"
 _TEST_DB_URL = os.getenv("CHIPS_TEST_DB_URL")
 _TEST_DB_ROOT_URL = os.getenv("CHIPS_TEST_DB_ROOT_URL")
-_LOCAL_TMP_ROOT = Path(__file__).parent.parent / ".pytest_tmp"
+# CHIPS_TEST_TMP_ROOT lets the WSL harness keep tmp repos on a container-local,
+# root-owned path, so git never needs a safe.directory exception.
+_LOCAL_TMP_ROOT = Path(
+    os.getenv("CHIPS_TEST_TMP_ROOT") or Path(__file__).parent.parent / ".pytest_tmp"
+)
 
 
 def _clear_cortex_test_data(connection) -> None:
