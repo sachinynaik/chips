@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 from uuid import UUID
 
@@ -14,7 +15,7 @@ from chips.evaluation.forward_execution import PersistedBriefResolver
 
 
 def compiler_build_manifest(repo_root: Path) -> tuple[str, dict[str, str]]:
-    """Hash every Python source file plus dependency identity, including dirty files."""
+    """Hash every Python source file, dependency identity and the served policy, including dirty files."""
     root = repo_root.resolve()
     paths = sorted(
         (
@@ -30,6 +31,20 @@ def compiler_build_manifest(repo_root: Path) -> tuple[str, dict[str, str]]:
         path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in paths
     }
+    # E3: the policy the MCP server loads (chips.mcp.bus._get_policy_loader)
+    # shapes every brief, so its path and bytes are part of the build. A missing
+    # policy is recorded as "absent" rather than silently omitted.
+    configured = os.environ.get("CHIPS_POLICY_FILE")
+    if configured:
+        policy = Path(configured)
+        policy = (policy if policy.is_absolute() else root / policy).resolve()
+        policy_key = f"policy:{policy.as_posix()}"
+    else:
+        policy = root / "cortex_policy.yaml"
+        policy_key = "policy:cortex_policy.yaml"
+    entries[policy_key] = (
+        hashlib.sha256(policy.read_bytes()).hexdigest() if policy.is_file() else "absent"
+    )
     digest = hashlib.sha256()
     for name, file_hash in sorted(entries.items()):
         digest.update(f"{name}\0{file_hash}\n".encode("utf-8"))
@@ -66,8 +81,8 @@ def make_live_mcp_persisted_brief_resolver(
             return None
         if brief.task != task.task_text or source_proof_issues(brief, source_root):
             return None
-        if {item.path for item in brief.file_selection.items} != set(task.source_paths):
-            return None
+        # E1: the brief's own file selection is scored as compiled; it is not
+        # required to equal the task's paths.
         if any(item.source_commit_ids != (task.base_revision,) for item in brief.file_selection.items):
             return None
         projection = context_brief_to_agent_projection(brief)

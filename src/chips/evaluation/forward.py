@@ -62,6 +62,12 @@ class ForwardTask:
             or len(set(normalized_paths)) != len(normalized_paths)
         ):
             raise ValueError("source_paths must contain unique nonblank relative paths")
+        # Pre-registration rule (L15/E1): a source path is admissible only when
+        # the task text itself names it, so it can never be copied from the
+        # accepted patch (evaluation truth).
+        normalized_text = self.task_text.replace("\\", "/")
+        if any(path not in normalized_text for path in normalized_paths):
+            raise ValueError("source_paths must be named verbatim in task_text")
         normalized_anchors = tuple(" ".join(anchor.casefold().split()) for anchor in self.brief_relevance_anchors)
         if any(not anchor for anchor in normalized_anchors) or len(set(normalized_anchors)) != len(normalized_anchors):
             raise ValueError("brief_relevance_anchors must contain unique nonblank values")

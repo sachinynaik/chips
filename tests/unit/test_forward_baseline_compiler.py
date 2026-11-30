@@ -21,7 +21,7 @@ from chips.evaluation.forward_baseline_compiler import compile_forward_brief_in_
 def _task(*, source_paths: tuple[str, ...] = ()) -> ForwardTask:
     return ForwardTask(
         task_id="forward-baseline-compiler",
-        task_text="Compile a brief using only the baseline checkout.",
+        task_text="Compile a brief using only the baseline checkout. " + " ".join(source_paths),
         base_revision="a" * 40,
         acceptance_contract_artifact_id="contract:forward-baseline-compiler",
         task_kind="feature",
