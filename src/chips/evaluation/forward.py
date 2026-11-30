@@ -14,6 +14,17 @@ from chips.compiler.models import ContextBrief
 from chips.compiler.verification import VerificationResult
 
 
+def _names_path(text: str, path: str) -> bool:
+    """True when ``text`` names ``path`` as a whole path, not as part of a longer one.
+
+    "a.py" is not named by "data.py", and "src/x" is not named by "src/x_old.py";
+    surrounding whitespace, quotes, backticks, brackets and sentence punctuation
+    are boundaries.
+    """
+    pattern = rf"(?<![\w./-]){re.escape(path)}(?![\w/-]|\.\w)"
+    return re.search(pattern, text) is not None
+
+
 def _require_nonblank(value: str, *, field_name: str) -> None:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field_name} is required")
@@ -66,7 +77,7 @@ class ForwardTask:
         # the task text itself names it, so it can never be copied from the
         # accepted patch (evaluation truth).
         normalized_text = self.task_text.replace("\\", "/")
-        if any(path not in normalized_text for path in normalized_paths):
+        if any(not _names_path(normalized_text, path) for path in normalized_paths):
             raise ValueError("source_paths must be named verbatim in task_text")
         normalized_anchors = tuple(" ".join(anchor.casefold().split()) for anchor in self.brief_relevance_anchors)
         if any(not anchor for anchor in normalized_anchors) or len(set(normalized_anchors)) != len(normalized_anchors):

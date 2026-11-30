@@ -132,6 +132,7 @@ def test_build_identity_covers_policy_bytes_and_path(tmp_path: Path, monkeypatch
     """E3: the served policy is part of the compiler build."""
     root = _build_root(tmp_path)
     monkeypatch.delenv("CHIPS_POLICY_FILE", raising=False)
+    (root / "cortex_policy.yaml").unlink(missing_ok=True)  # tmp_path is reused per test name
     _, absent_manifest = compiler_build_manifest(root)
     assert absent_manifest["policy:cortex_policy.yaml"] == "absent"
 

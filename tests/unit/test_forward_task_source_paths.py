@@ -33,3 +33,22 @@ def test_backslash_path_in_task_text_matches_normalized_source_path():
     task = _task(r"Fix src\app\router.py", ("src/app/router.py",))
 
     assert task.source_paths == ("src/app/router.py",)
+
+
+@pytest.mark.parametrize("task_text, path", [
+    ("Fix the parser in data.py", "a.py"),          # suffix of a longer file name
+    ("Retire src/x_old.py", "src/x"),               # prefix of a longer path
+])
+def test_path_matched_only_on_boundaries(task_text, path):
+    with pytest.raises(ValueError, match="task_text"):
+        _task(task_text, (path,))
+
+
+@pytest.mark.parametrize("task_text", [
+    "src/app/router.py crashes",                 # start of text
+    "Fix `src/app/router.py` now",               # backticks
+    'Fix "src/app/router.py".',                  # quotes, then trailing period
+    "Fix (src/app/router.py), please",           # parentheses and comma
+])
+def test_path_with_delimiters_is_accepted(task_text):
+    assert _task(task_text, ("src/app/router.py",)).source_paths == ("src/app/router.py",)
