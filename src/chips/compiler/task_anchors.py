@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 
 _IDENTIFIER = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
-_SOURCE_SUFFIXES = frozenset({".py", ".js", ".mjs", ".cjs", ".ts", ".tsx"})
+_SOURCE_SUFFIXES = frozenset({".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".dart"})
 _MAX_SOURCE_BYTES = 512 * 1024
 _MAX_PATHS = 12
 _CALLABLE_PREFIXES = (
@@ -94,20 +96,58 @@ def _identifier_priority(identifier: str) -> int:
     return 1
 
 
+def source_roots(repo_root: Path) -> tuple[str, ...]:
+    """Roots to scan (3a): ``CHIPS_SOURCE_ROOTS`` if set, else ``src`` when present, else all."""
+    configured = os.environ.get("CHIPS_SOURCE_ROOTS", "")
+    roots = tuple(root.strip().strip("/") for root in configured.split(",") if root.strip())
+    if roots:
+        return roots
+    return ("src",) if (repo_root / "src").is_dir() else ()
+
+
+def source_files(repo_root: Path) -> list[Path]:
+    """Source files under the roots, listed by git so ignored trees are never read (3b).
+
+    Tracked and untracked-but-not-ignored files count (new work is often
+    untracked). Outside a git repository, fall back to walking the roots.
+    """
+    roots = source_roots(repo_root)
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(repo_root), "ls-files", "-z", "--cached", "--others",
+             "--exclude-standard", "--", *roots],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        result = None
+    if result is not None and result.returncode == 0:
+        names = sorted(set(result.stdout.decode("utf-8", errors="replace").split("\0")) - {""})
+        return [
+            repo_root / name for name in names
+            if Path(name).suffix.lower() in _SOURCE_SUFFIXES
+        ]
+    walk_roots = [repo_root / root for root in roots] or [repo_root]
+    return sorted(
+        path for root in walk_roots if root.is_dir()
+        for path in root.rglob("*")
+        if path.suffix.lower() in _SOURCE_SUFFIXES
+    )
+
+
 def resolve_task_anchor_files(task: str, *, repo_root: Path) -> TaskAnchorResolution:
     """Resolve explicit task identifiers against bounded current source files.
 
     This is a governor fallback, not semantic retrieval. Only an exact textual
-    occurrence in the checked-out ``src/`` tree admits a path or symbol.
+    occurrence in a current source file admits a path or symbol. Candidate
+    files come from ``source_files`` (git-listed, never gitignored).
     """
     identifiers = _explicit_identifiers(task)
-    source_root = repo_root / "src"
-    if not identifiers or not source_root.is_dir():
+    if not identifiers:
         return TaskAnchorResolution(paths=(), symbol_names=())
 
     matches: list[tuple[str, tuple[str, ...]]] = []
-    for path in sorted(source_root.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in _SOURCE_SUFFIXES:
+    for path in source_files(repo_root):
+        if not path.is_file():
             continue
         try:
             if path.stat().st_size > _MAX_SOURCE_BYTES:
