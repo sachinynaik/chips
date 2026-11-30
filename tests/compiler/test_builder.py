@@ -73,6 +73,34 @@ def test_build_tries_code_shaped_task_symbols_then_falls_back(conn, tmp_path):
     assert structural.call_args_list[-1] == call(["src/auth.py"], base_path=tmp_path)
 
 
+def test_clean_revision_is_checked_once_per_file_set(conn, tmp_path):
+    """A3: explicit files and structural retrieval share one clean-revision check."""
+    item = {"item_id": "struct:src/auth.py:login", "text": "def login(): ...", "file": "src/auth.py",
+            "start_line": 1, "end_line": 1, "source_quote": "def login(): ...", "kind": "function",
+            "callees": []}
+    with patch("chips.compiler.builder.retrieve_structural", return_value=[item]), patch(
+        "chips.compiler.builder.current_clean_revision", return_value="b" * 40,
+    ) as clean:
+        BriefBuilder(conn, _make_embedder(), _make_compressor()).build(
+            "fix login", files=["src/auth.py"], repo_root=tmp_path,
+        )
+
+    assert clean.call_count == 1
+
+
+def test_identical_memories_from_different_rows_are_one_evidence_item(conn):
+    """S2: the same source fact stored twice must not appear twice."""
+    memory = {"type": "decision", "content": "Use per-item proof", "source": "git",
+              "evidence_refs": [], "scope": None, "confidence": 0.9}
+    rows = [{**memory, "id": "11111111-1111-1111-1111-111111111111", "score": 0.8},
+            {**memory, "id": "22222222-2222-2222-2222-222222222222", "score": 0.7}]
+    with patch("chips.compiler.builder.retrieve_memories", return_value=rows):
+        brief = BriefBuilder(conn, _make_embedder(), _make_compressor()).build("adopt per-item proof")
+
+    memory_items = [e for e in brief.evidence_bundle.evidence if e.kind == "memory"]
+    assert len(memory_items) == 1
+
+
 def test_build_records_latency(conn):
     builder = BriefBuilder(conn, _make_embedder(), _make_compressor())
     brief = builder.build("refactor the auth module")

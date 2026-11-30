@@ -566,11 +566,22 @@ class BriefBuilder:
             # A high-level task has no caller-selected paths. Seed candidates from
             # semantically retrieved historical commits, then verify them with raw Git signals.
             repository_scope = getattr(self, "_repository_scope", None)
+            # A3: one clean-revision check per distinct file set in this build.
+            clean_revisions: dict[tuple[str, ...], str | None] = {}
+
+            def clean_revision(paths: Sequence[str]) -> str | None:
+                key = tuple(paths)
+                if key not in clean_revisions:
+                    clean_revisions[key] = (
+                        current_clean_revision(source_root, list(key))
+                        if source_root is not None else None
+                    )
+                return clean_revisions[key]
+
             if files:
-                source_revision = (
-                    current_clean_revision(source_root, files)
-                    if source_root is not None else None
-                )
+                source_revision = clean_revision([
+                    item.path for item in explicit_file_selection(files, repository_id=None).items
+                ])
                 file_selection = explicit_file_selection(
                     files,
                     repository_id=(repository_scope.repository_id if repository_scope else None),
@@ -642,10 +653,7 @@ class BriefBuilder:
                             base_path=source_root,
                         )
                     observe_structural_retrieval(status="success")
-                    source_revision = (
-                        current_clean_revision(source_root, effective_files)
-                        if source_root is not None else None
-                    )
+                    source_revision = clean_revision(effective_files)
                     if source_revision:
                         for item in structural_items:
                             item["source_revision"] = source_revision
@@ -811,13 +819,20 @@ class BriefBuilder:
         # Build scored soft items then sort by relevance before compression.
         score_by_id: dict[str, float] = {s.item_id: s.score for s in ranked}
         soft_items: list[SoftContextItem] = []
+        memory_identities: set[str] = set()
         for m in memories:
             if m.get("type") not in ("invariant", "contract"):
+                # S2: rows holding the same source fact share one identity;
+                # keep the first (highest-ranked) and drop the copies.
+                identity = _memory_source_identity(m)
+                if identity in memory_identities:
+                    continue
+                memory_identities.add(identity)
                 source = m.get("source")
                 evidence_refs = m.get("evidence_refs") or []
                 soft_items.append(
                     SoftContextItem(
-                        item_id=_memory_source_identity(m),
+                        item_id=identity,
                         category="memory",
                         text=m["content"],
                         score=score_by_id.get(str(m.get("id", "")), 0.0),
