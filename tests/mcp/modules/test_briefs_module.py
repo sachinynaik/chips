@@ -139,3 +139,59 @@ def test_record_outcome_commits_after_update():
     module = _module_with_conn(conn)
     module.record_outcome(brief_id=str(uuid.uuid4()), outcome="success")
     conn.commit.assert_called_once()
+
+
+# ── V4: tenant isolation and merged edited files ─────────────────────────────
+
+def _sql_and_params(conn: MagicMock) -> tuple[str, tuple]:
+    query, params = conn.execute.call_args[0]
+    return " ".join(query.as_string(None).split()), params
+
+
+def test_record_outcome_is_scoped_to_the_callers_tenant():
+    conn = MagicMock()
+    conn.execute.return_value.rowcount = 1
+    tenant = str(uuid.uuid4())
+    _module_with_conn(conn).record_outcome(
+        brief_id=str(uuid.uuid4()), outcome="success", tenant_id=tenant,
+    )
+    sql_text, params = _sql_and_params(conn)
+    assert "AND tenant_id = %s" in sql_text
+    assert params[-1] == tenant
+
+
+def test_record_outcome_without_tenant_reaches_only_untenanted_briefs():
+    conn = MagicMock()
+    conn.execute.return_value.rowcount = 1
+    _module_with_conn(conn).record_outcome(brief_id=str(uuid.uuid4()), outcome="success")
+    sql_text, _ = _sql_and_params(conn)
+    assert "AND tenant_id IS NULL" in sql_text
+
+
+def test_record_outcome_merges_edited_files_instead_of_replacing_them():
+    conn = MagicMock()
+    conn.execute.return_value.rowcount = 1
+    _module_with_conn(conn).record_outcome(
+        brief_id=str(uuid.uuid4()), outcome="success", edited_files=["src/a.py"],
+    )
+    sql_text, _ = _sql_and_params(conn)
+    assert "agent_edited_files = %s" not in sql_text
+    assert "DISTINCT" in sql_text and "agent_edited_files" in sql_text
+
+
+def test_record_outcome_requires_tenant_when_configured(monkeypatch):
+    import pytest
+
+    monkeypatch.setenv("CHIPS_REQUIRE_TENANT_ID", "1")
+    with pytest.raises(ValueError, match="CHIPS_REQUIRE_TENANT_ID"):
+        _module().record_outcome(brief_id=str(uuid.uuid4()), outcome="success")
+
+
+def test_get_brief_is_scoped_to_the_callers_tenant():
+    conn = MagicMock()
+    conn.execute.return_value.fetchone.return_value = None
+    tenant = str(uuid.uuid4())
+    _module_with_conn(conn).get_brief(brief_id=str(uuid.uuid4()), tenant_id=tenant)
+    sql_text, params = _sql_and_params(conn)
+    assert "AND tenant_id = %s" in sql_text
+    assert params[-1] == tenant

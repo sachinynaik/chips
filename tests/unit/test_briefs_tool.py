@@ -41,7 +41,8 @@ def test_record_outcome_updates_agent_edited_files_when_provided():
     )
 
     assert result["status"] == "ok"
-    sql, params = conn.execute.call_args[0]
+    query, params = conn.execute.call_args[0]
+    sql = query.as_string(None)
     assert "agent_edited_files" in sql
     assert params[1] == ["src/auth.py", "src/pay.py"]
 
@@ -55,6 +56,7 @@ def test_record_outcome_uses_existing_sql_shape_when_no_edited_files():
 
     record_outcome(conn, brief_id, "partial", notes="ran out of context")
 
-    sql, params = conn.execute.call_args[0]
+    query, params = conn.execute.call_args[0]
+    sql = query.as_string(None)
     assert "agent_edited_files" not in sql
     assert params == ("partial", "ran out of context", "ran out of context", brief_id)
