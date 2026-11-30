@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 import json
 from pathlib import Path
 import subprocess
@@ -11,6 +12,8 @@ from typing import Any
 from uuid import UUID
 
 from chips.compiler.brief_snapshot_repository import BriefSnapshotRepository
+from chips.compiler.brief_snapshot import context_brief_to_snapshot
+from chips.compiler.file_selection import explicit_file_selection
 from chips.evaluation.forward import ForwardTask, PersistedBrief
 from chips.evaluation.forward_baseline_environment import baseline_child_environment
 from chips.harvester.repository_scope import RepositoryScope
@@ -155,6 +158,21 @@ def compile_forward_brief_in_baseline(
             repository.materialize_legacy_snapshot(brief_id, tenant_id, legacy_snapshot)
         repository.record_forward_compiler_revision(brief_id, tenant_id, task.base_revision)
         snapshot = repository.get_forward_for_tenant(brief_id, tenant_id)
+        if task.source_paths:
+            brief = replace(
+                snapshot.brief,
+                file_selection=explicit_file_selection(
+                    task.source_paths,
+                    repository_id=repository_scope.repository_id,
+                    source_commit_ids=(task.base_revision,),
+                ),
+            )
+            repository.replace_evaluator_snapshot(
+                brief_id,
+                tenant_id,
+                context_brief_to_snapshot(brief),
+            )
+            snapshot = repository.get_forward_for_tenant(brief_id, tenant_id)
     finally:
         connection.close()
 

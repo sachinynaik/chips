@@ -4,7 +4,7 @@ from argparse import Namespace
 from pathlib import Path
 
 from chips.evaluation.forward import ForwardTask
-from chips.evaluation.forward_pilot_cli import build_forward_pilot_config
+from chips.evaluation.forward_pilot_cli import build_forward_pilot_config, parse_forward_pilot_args
 
 
 def test_config_threads_required_repository_identity_to_runtime() -> None:
@@ -44,3 +44,22 @@ def test_config_threads_required_repository_identity_to_runtime() -> None:
     assert config.runtime_config.ollama_base_url == arguments.harvester_embedding_base_url
     assert config.runtime_config.ollama_model == arguments.harvester_embedding_model
     assert config.baseline_python_executable == arguments.baseline_python_executable
+
+
+def test_pair_cli_accepts_counterbalanced_order_and_brief_reuse() -> None:
+    args = parse_forward_pilot_args(
+        [
+            "--repository", "repo", "--repository-id", "repository-id",
+            "--base-revision", "a" * 40, "--database-url", "postgresql://host/db",
+            "--baseline-worktree-root", "baseline", "--arm-worktree-root", "arms",
+            "--evaluator-root", "evaluator", "--evaluation-id", "pair-two",
+            "--dependency-lock-identity", "lock", "--environment-identity", "env",
+            "--embedding-base-url", "http://host", "--embedding-model", "e5",
+            "--embedding-version", "v1", "--embedding-dimensions", "768",
+            "--embedding-api-style", "openai", "--arm-order", "chips-first",
+            "--reuse-brief-artifact-id", "brief:stable",
+        ]
+    )
+
+    assert args.arm_order == "chips-first"
+    assert args.reuse_brief_artifact_id == "brief:stable"

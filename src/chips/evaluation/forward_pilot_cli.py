@@ -30,6 +30,16 @@ def parse_forward_pilot_args(
     parser.add_argument("--arm-worktree-root", type=Path, required=True)
     parser.add_argument("--evaluator-root", type=Path, required=True)
     parser.add_argument("--evaluation-id", required=True)
+    parser.add_argument(
+        "--arm-order",
+        choices=("baseline-first", "chips-first"),
+        default="baseline-first",
+        help="Order for task-specific paired screens; both arms still run.",
+    )
+    parser.add_argument(
+        "--reuse-brief-artifact-id",
+        help="Reuse an already persisted task brief for a counterbalanced repeat.",
+    )
     parser.add_argument("--dependency-lock-identity", required=True)
     parser.add_argument("--environment-identity", required=True)
     parser.add_argument("--embedding-base-url", required=True)

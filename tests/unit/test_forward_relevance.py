@@ -37,6 +37,16 @@ def test_relevance_accepts_each_anchor_in_lossless_evidence() -> None:
     assert_brief_relevance(task, persisted)
 
 
+def test_relevance_matches_identifier_anchors_to_citable_symbol_and_history_labels() -> None:
+    task = _task(anchors=("forward_pilot", "agent_trace"))
+    persisted = _persisted(task, [
+        EvidenceItem("struct:pilot", "structural", "ForwardPilotConfig", "forward pilot configuration"),
+        EvidenceItem("mem:trace", "memory", "forward evaluation agent traces", "retain agent traces"),
+    ])
+
+    assert_brief_relevance(task, persisted)
+
+
 def test_relevance_rejects_compressed_only_anchor() -> None:
     task = _task(anchors=("ContextBrief", "snapshot"))
     persisted = _persisted(task, [EvidenceItem("struct:models", "structural", "ContextBrief", "class ContextBrief")])

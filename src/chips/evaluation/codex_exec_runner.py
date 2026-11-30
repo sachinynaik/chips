@@ -33,6 +33,7 @@ class CodexExecConfig:
     command: tuple[str, ...] = field(default_factory=_default_codex_command)
     model: str | None = None
     timeout_seconds: float = 600.0
+    prompt_suffix: str = ""
 
     def __post_init__(self) -> None:
         if not self.command or any(not value for value in self.command):
@@ -174,7 +175,7 @@ def create_codex_forward_arm_session(
         if agent_input.task != request.task or agent_input.worktree != request.worktree:
             raise ValueError("Codex session input must match its assigned forward arm")
         started = time.monotonic()
-        prompt = build_codex_prompt(agent_input)
+        prompt = build_codex_prompt(agent_input) + config.prompt_suffix
         if run_process is _run_codex_process:
             output = _run_codex_process(
                 command, prompt, request.worktree, timeout_seconds=config.timeout_seconds

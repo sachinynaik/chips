@@ -18,7 +18,7 @@ from chips.evaluation.forward import ForwardTask
 from chips.evaluation.forward_baseline_compiler import compile_forward_brief_in_baseline
 
 
-def _task() -> ForwardTask:
+def _task(*, source_paths: tuple[str, ...] = ()) -> ForwardTask:
     return ForwardTask(
         task_id="forward-baseline-compiler",
         task_text="Compile a brief using only the baseline checkout.",
@@ -26,6 +26,7 @@ def _task() -> ForwardTask:
         acceptance_contract_artifact_id="contract:forward-baseline-compiler",
         task_kind="feature",
         source_refs=("issue:forward-baseline-compiler",),
+        source_paths=source_paths,
     )
 
 
@@ -100,6 +101,58 @@ def test_compiler_uses_baseline_cwd_then_records_and_resolves_observed_provenanc
     )
     repository.get_forward_for_tenant.assert_called_once_with(brief_id, "tenant-a")
     connection.close.assert_called_once()
+
+
+def test_compiler_persists_revision_bound_task_source_paths(tmp_path: Path) -> None:
+    task = _task(
+        source_paths=(
+            "src/chips/mcp/modules/feedback.py",
+            "tests/mcp/modules/test_feedback_module.py",
+        )
+    )
+    brief_id = uuid4()
+    brief = _brief(task, brief_id)
+    repository = Mock()
+    repository.has_snapshot_for_tenant.return_value = False
+    repository.get_forward_for_tenant.return_value = ForwardBriefSnapshot(
+        brief=brief, compiler_revision=task.base_revision
+    )
+    connection = Mock()
+    requests: list[dict[str, Any]] = []
+
+    def run_process(command, **kwargs):
+        requests.append(json.loads(kwargs["input"]))
+        return CompletedProcess(command, 0, stdout=json.dumps({"brief_id": str(brief_id)}), stderr="")
+
+    persisted = compile_forward_brief_in_baseline(
+        task,
+        worktree=tmp_path / "baseline",
+        tenant_id=None,
+        repository_id="81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa",
+        database_url="postgresql://evidence/chips",
+        environment={},
+        connection_factory=lambda: connection,
+        repository_factory=lambda conn: repository,
+        run_process=run_process,
+        resolve_worktree_revision=lambda path: task.base_revision,
+    )
+
+    assert requests == [
+        {
+            "task": task.task_text,
+            "scope": None,
+            "files": None,
+            "tenant_id": None,
+        }
+    ]
+    repository.replace_evaluator_snapshot.assert_called_once()
+    snapshot = repository.replace_evaluator_snapshot.call_args.args[2]
+    assert [item["path"] for item in snapshot["file_selection"]["items"]] == list(task.source_paths)
+    assert all(
+        item["source_commit_ids"] == [task.base_revision]
+        for item in snapshot["file_selection"]["items"]
+    )
+    assert persisted.brief_artifact_id == f"brief:{brief_id}"
 
 
 def test_compiler_preserves_a_current_snapshot_instead_of_materializing_legacy_data(

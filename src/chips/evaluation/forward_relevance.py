@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from chips.compiler.brief_composition_diagnostics import (
     BriefCompositionDiagnostic,
     diagnose_brief_composition,
@@ -23,7 +25,9 @@ class BriefRelevanceError(ValueError):
 
 
 def _normalized(value: str) -> str:
-    return " ".join(value.casefold().split())
+    words = re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", value)
+    words = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", words)
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", words.casefold()).split())
 
 
 def _lossless_relevance_corpus(persisted_brief: PersistedBrief) -> str:

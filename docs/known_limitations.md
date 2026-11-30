@@ -324,7 +324,7 @@ repos. Then collapse the per-repo databases into one multi-tenant store.
 
 ---
 
-## L14 â€” Harvester health now exposes truth freshness and heartbeat-based liveness, but still cannot independently prove OS-level daemon presence
+## L14 — Harvester health now exposes truth freshness and heartbeat-based liveness, but still cannot independently prove OS-level daemon presence
 
 **Location:** `src/chips/harvester/storage.py`, `src/chips/harvester/health.py`,
 `src/chips/mcp/tools/health.py`, `src/chips/mcp/modules/health.py`,
@@ -348,3 +348,18 @@ states are now representable in persisted run state and surfaced by health when 
 bounded replay controller only acts when invoked; CHIPS still has no always-on scheduler or
 independent process-presence signal. Expired owned leases are now fenced to `blocked` rather
 than silently remaining active, and resume remains an explicit operator action.
+
+## L15 — Forward evaluator can overwrite a persisted brief's file selection with task-supplied paths
+
+**Location:** `src/chips/evaluation/forward_baseline_compiler.py` (`compile_forward_brief_in_baseline`),
+`src/chips/compiler/brief_snapshot_repository.py` (`replace_evaluator_snapshot`),
+`src/chips/evaluation/forward.py` (`ForwardTask.source_paths`)
+**Behavior:** When a `ForwardTask` carries `source_paths`, the evaluator replaces the compiled brief's
+file selection with those paths and rewrites the persisted snapshot. Nothing checks where the paths
+came from. If a task author derives them from the accepted patch, the CHIPS arm is handed the answer,
+and the persisted brief is no longer what the compiler produced.
+**When it becomes a defect:** Any held-out efficacy evaluation. Calibration screens on already-seen
+tasks are unaffected because they are not efficacy evidence.
+**Follow-up:** Before the pre-registered held-out evaluation (owner ruling D2, 2026-11-30): refuse
+`source_paths` that overlap the evaluation-truth changed paths, or drop the override for held-out runs,
+with a RED test that a leaked path is rejected.

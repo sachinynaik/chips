@@ -72,6 +72,29 @@ def test_build_codex_prompt_keeps_baseline_to_the_normal_task_only() -> None:
     assert "<chips-brief>" not in prompt
 
 
+def test_live_sidecar_instruction_is_session_scoped(tmp_path: Path) -> None:
+    task = _task()
+    prompts: list[str] = []
+
+    def run_process(command, prompt, cwd):
+        prompts.append(prompt)
+        return CodexProcessOutput(
+            stdout='{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1,"cached_input_tokens":0}}',
+            returncode=0,
+        )
+
+    request = ForwardArmRequest(task=task, arm="baseline", worktree=tmp_path, persisted_brief=None)
+    session = create_codex_forward_arm_session(
+        request,
+        config=CodexExecConfig(prompt_suffix="\nUse the CHIPS MCP evidence tools."),
+        verify=lambda path, changed: None,
+        run_process=run_process,
+    )
+    session.run(ForwardAgentInput(task=task, worktree=tmp_path, brief=None))
+
+    assert prompts == [build_codex_prompt(ForwardAgentInput(task, tmp_path, None)) + "\nUse the CHIPS MCP evidence tools."]
+
+
 def test_build_codex_prompt_adds_a_delimited_agent_projection_only_to_treatment() -> None:
     task = _task()
     prompt = build_codex_prompt(ForwardAgentInput(task=task, worktree=Path("worktree"), brief=_brief()))

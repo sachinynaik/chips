@@ -11,6 +11,7 @@ from typing import Literal, TypeVar
 from uuid import uuid4
 
 from chips.compiler.models import ContextBrief
+from chips.compiler.agent_brief import agent_brief_sha256, context_brief_to_agent_projection
 from chips.evaluation.execution import AgentExecution
 from chips.evaluation.forward import ForwardTask, ForwardVerificationEvidence, PersistedBrief
 
@@ -167,9 +168,26 @@ def _validate_persisted_brief(
         or resolved.brief.brief_id != expected.brief.brief_id
         or resolved.task != task
         or resolved.base_revision != task.base_revision
-        or resolved.compiler_revision != task.base_revision
+        or (
+            (
+                expected.compiler_build_identity is None
+                and resolved.compiler_revision != task.base_revision
+            )
+            or (
+                expected.compiler_build_identity is not None
+                and (
+                    resolved.compiler_revision is not None
+                    or resolved.compiler_build_identity != expected.compiler_build_identity
+                )
+            )
+        )
     ):
         raise ValueError("persisted brief resolution does not match the requested task identity")
+    if expected.compiler_build_identity is not None:
+        if agent_brief_sha256(context_brief_to_agent_projection(resolved.brief)) != agent_brief_sha256(
+            context_brief_to_agent_projection(expected.brief)
+        ):
+            raise ValueError("persisted brief projection differs from the audited payload")
     return resolved
 
 

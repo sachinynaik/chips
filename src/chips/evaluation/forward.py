@@ -8,6 +8,7 @@ verification evidence, but cannot represent an accepted patch or revision.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 
 from chips.compiler.models import ContextBrief
 from chips.compiler.verification import VerificationResult
@@ -40,6 +41,7 @@ class ForwardTask:
     acceptance_contract_artifact_id: str
     task_kind: str
     source_refs: tuple[str, ...]
+    source_paths: tuple[str, ...] = ()
     requires_property_evidence: bool = False
     requires_mutation_evidence: bool = False
     brief_relevance_anchors: tuple[str, ...] = ()
@@ -54,6 +56,12 @@ class ForwardTask:
         ):
             _require_nonblank(getattr(self, field_name), field_name=field_name)
         _validate_artifact_ids(self.source_refs, field_name="source_refs", required=True)
+        normalized_paths = tuple(path.replace("\\", "/").strip() for path in self.source_paths)
+        if (
+            any(not path or path.startswith("/") or ".." in path.split("/") for path in normalized_paths)
+            or len(set(normalized_paths)) != len(normalized_paths)
+        ):
+            raise ValueError("source_paths must contain unique nonblank relative paths")
         normalized_anchors = tuple(" ".join(anchor.casefold().split()) for anchor in self.brief_relevance_anchors)
         if any(not anchor for anchor in normalized_anchors) or len(set(normalized_anchors)) != len(normalized_anchors):
             raise ValueError("brief_relevance_anchors must contain unique nonblank values")
@@ -72,6 +80,7 @@ class PersistedBrief:
     base_revision: str
     brief_artifact_id: str
     compiler_revision: str | None = None
+    compiler_build_identity: str | None = None
 
     def __post_init__(self) -> None:
         if self.brief.task != self.task.task_text:
@@ -80,6 +89,11 @@ class PersistedBrief:
             raise ValueError("base_revision must match the forward task")
         if self.compiler_revision is not None and self.compiler_revision != self.task.base_revision:
             raise ValueError("compiler_revision must match the forward task base_revision")
+        if self.compiler_build_identity is not None:
+            if re.fullmatch(r"sha256:[0-9a-f]{64}", self.compiler_build_identity) is None:
+                raise ValueError("compiler_build_identity must be a SHA-256 identity")
+            if self.compiler_revision is not None:
+                raise ValueError("compiler revision and build identity are alternative provenance")
         expected_artifact_id = f"brief:{self.brief.brief_id}"
         if self.brief_artifact_id != expected_artifact_id:
             raise ValueError("brief_artifact_id must match the ContextBrief identity")
