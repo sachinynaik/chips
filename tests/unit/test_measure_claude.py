@@ -108,7 +108,7 @@ def test_repo_comes_from_the_resolver_with_its_method(tmp_path):
 
     session, segments = scan_claude_transcript(_transcript(tmp_path), since=SINCE, resolve=fake_resolve)
 
-    assert calls == ["C:\sachinynaik\spacemate_chat_system"]
+    assert calls == ["C:\\sachinynaik\\spacemate_chat_system"]
     assert (session["repo"], session["repo_resolved_by"], session["cwd_leaf"]) == (
         "spacemate_chat_system", "ancestor", "spacemate_chat_system",
     )
