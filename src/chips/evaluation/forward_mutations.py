@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -33,6 +34,40 @@ class MutationResult:
 
 
 MutationProcessRunner = Callable[..., subprocess.CompletedProcess[str]]
+
+_PYTEST_FAILED = re.compile(r"\b\d+ failed\b")
+
+
+class MutationControlFailed(RuntimeError):
+    """The evaluator fails on unmutated source, so no mutant kill means anything."""
+
+
+def _is_assertion_failure(completed: subprocess.CompletedProcess[str]) -> bool:
+    """A kill is a failed property, not an import error or a missing variable (E4)."""
+    if completed.returncode == 0:
+        return False
+    output = "\n".join((completed.stdout or "", completed.stderr or ""))
+    return "AssertionError" in output or bool(_PYTEST_FAILED.search(output))
+
+
+def _run_in_copy(
+    worktree: Path,
+    evaluator_command: Sequence[str],
+    run_process: MutationProcessRunner,
+    mutation: TargetedMutation | None,
+) -> subprocess.CompletedProcess[str]:
+    with TemporaryDirectory(prefix="chips_forward_mutation_") as temporary_directory:
+        candidate = Path(temporary_directory) / "candidate"
+        shutil.copytree(worktree / "src", candidate / "src", ignore=shutil.ignore_patterns(".pytest_cache"))
+        if mutation is not None:
+            _apply_exact_mutation(candidate / mutation.relative_path, mutation)
+        return run_process(
+            tuple(evaluator_command),
+            cwd=candidate,
+            capture_output=True,
+            check=False,
+            text=True,
+        )
 
 
 def file_signal_contract_mutations() -> tuple[TargetedMutation, ...]:
@@ -99,7 +134,7 @@ def run_targeted_mutations(
     mutations: Sequence[TargetedMutation],
     run_process: MutationProcessRunner = subprocess.run,
 ) -> tuple[MutationResult, ...]:
-    """Run each mutation in a private copy; unchanged source is never evaluated."""
+    """Run an unmutated control, then each mutation, each in a private copy."""
     if not evaluator_command or any(not value for value in evaluator_command):
         raise ValueError("evaluator_command must be a non-empty argument vector")
     if not mutations:
@@ -107,27 +142,33 @@ def run_targeted_mutations(
     if not worktree.is_dir():
         raise ValueError("mutation worktree must exist")
 
+    # A missing or ambiguous anchor is a configuration error: report it before
+    # running anything.
+    for mutation in mutations:
+        target = worktree / mutation.relative_path
+        if not target.is_file():
+            raise ValueError(f"mutation target is missing: {mutation.relative_path}")
+        count = target.read_text(encoding="utf-8").count(mutation.anchor)
+        if count != 1:
+            raise ValueError(f"mutation anchor must occur exactly once; found {count}")
+    # E4: the same evaluator must pass on the unmutated copy first; otherwise an
+    # environment or import failure would make every mutant look "killed".
+    control = _run_in_copy(worktree, evaluator_command, run_process, None)
+    if control.returncode != 0:
+        raise MutationControlFailed(
+            f"evaluator fails on the unmutated source (exit {control.returncode}); "
+            "mutation results would be meaningless"
+        )
     results: list[MutationResult] = []
     for mutation in mutations:
-        with TemporaryDirectory(prefix="chips_forward_mutation_") as temporary_directory:
-            candidate = Path(temporary_directory) / "candidate"
-            candidate_source = candidate / "src"
-            shutil.copytree(worktree / "src", candidate_source, ignore=shutil.ignore_patterns(".pytest_cache"))
-            _apply_exact_mutation(candidate / mutation.relative_path, mutation)
-            completed = run_process(
-                tuple(evaluator_command),
-                cwd=candidate,
-                capture_output=True,
-                check=False,
-                text=True,
+        completed = _run_in_copy(worktree, evaluator_command, run_process, mutation)
+        results.append(
+            MutationResult(
+                mutation_id=mutation.mutation_id,
+                killed=_is_assertion_failure(completed),
+                exit_code=completed.returncode,
             )
-            results.append(
-                MutationResult(
-                    mutation_id=mutation.mutation_id,
-                    killed=completed.returncode != 0,
-                    exit_code=completed.returncode,
-                )
-            )
+        )
     return tuple(results)
 
 

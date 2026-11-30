@@ -13,6 +13,7 @@ import ast
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -116,6 +117,21 @@ def _run_property(worktree: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+_PYTEST_FAILED = re.compile(r"\b\d+ failed\b")
+
+
+def _is_property_failure(result: subprocess.CompletedProcess[str]) -> bool:
+    """E4: a kill is a failed property, not an import error or a usage error.
+
+    Kept local rather than imported from chips: this script runs against an
+    arm worktree whose chips package the agent may have changed.
+    """
+    if result.returncode == 0:
+        return False
+    output = "\n".join((result.stdout or "", result.stderr or ""))
+    return "AssertionError" in output or bool(_PYTEST_FAILED.search(output))
+
+
 def _kill_mutation(worktree: Path, mutation: Mutation) -> None:
     for source in _candidate_sources(worktree, mutation):
         original = _apply_mutation(source, mutation)
@@ -125,7 +141,7 @@ def _kill_mutation(worktree: Path, mutation: Mutation) -> None:
             result = _run_property(worktree)
         finally:
             source.write_text(original, encoding="utf-8")
-        if result.returncode != 0:
+        if _is_property_failure(result):
             return
         raise AssertionError(f"mutation survived: {mutation.name} in {source}")
     raise AssertionError(f"mutation could not be applied: {mutation.name}")
@@ -135,6 +151,14 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("worktree", type=Path, nargs="?", default=Path.cwd())
     args = parser.parse_args()
+    # E4: the property must pass on the unmutated worktree, or every "kill" is
+    # an environment failure.
+    control = _run_property(args.worktree)
+    if control.returncode != 0:
+        raise AssertionError(
+            f"property fails on the unmutated worktree (exit {control.returncode}); "
+            "mutation results would be meaningless"
+        )
     for mutation in MUTATIONS:
         _kill_mutation(args.worktree, mutation)
         print(f"killed: {mutation.name}")

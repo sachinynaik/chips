@@ -110,3 +110,34 @@ def test_mutations_apply_to_constructor_keyword_arguments(
     else:
         assert isinstance(value, ast.List)
         assert [item.value for item in value.elts if isinstance(item, ast.Constant)] == [expected]
+
+
+# ── E4: unmutated control first; only property failures kill ───────────────
+
+def test_main_refuses_when_the_unmutated_property_fails(monkeypatch, tmp_path: Path) -> None:
+    import subprocess
+
+    monkeypatch.setattr(
+        _MODULE, "_run_property",
+        lambda worktree: subprocess.CompletedProcess([], 2, stdout="", stderr="KeyError: 'CHIPS_DB_URL'"),
+    )
+    monkeypatch.setattr(sys, "argv", ["harness", str(tmp_path)])
+    with pytest.raises(AssertionError, match="unmutated"):
+        _MODULE.main()
+
+
+@pytest.mark.parametrize(
+    "returncode,output,killed",
+    [
+        (1, "1 failed, 3 passed in 0.2s", True),
+        (1, "E   AssertionError: lost requirement", True),
+        (1, "ImportError: cannot import name 'x'", False),
+        (2, "ERROR: usage", False),
+        (0, "4 passed", False),
+    ],
+)
+def test_only_property_failures_count_as_kills(returncode, output, killed) -> None:
+    import subprocess
+
+    completed = subprocess.CompletedProcess([], returncode, stdout=output, stderr="")
+    assert _MODULE._is_property_failure(completed) is killed
