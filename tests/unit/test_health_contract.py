@@ -123,16 +123,16 @@ class TestDataSourcesWireContract:
         result = self._call_module({
             "runtime": SourceStatus(status="available", checked_at=ts),
         })
-        ds = result["data_sources"]["runtime"]
-        assert "checked_at" in ds
-        assert ds["checked_at"] == ts.isoformat()
+        assert result["status"] == "unverified"
+        assert "data_sources" not in result
+        assert ts.isoformat() not in str(result)
 
     def test_checked_at_is_none_for_not_configured(self):
         result = self._call_module({
             "runtime": SourceStatus(status="not_configured"),
         })
-        ds = result["data_sources"]["runtime"]
-        assert ds["checked_at"] is None
+        assert result["status"] == "unverified"
+        assert "data_sources" not in result
 
     def test_all_four_statuses_serialize_consistently(self):
         ts = datetime(2026, 5, 26, 12, 0, 0, tzinfo=timezone.utc)
@@ -143,18 +143,16 @@ class TestDataSourcesWireContract:
             "d": SourceStatus(status="error", detail="conn refused", checked_at=ts),
         }
         result = self._call_module(sources)
-        ds = result["data_sources"]
-        assert ds["a"] == {"status": "not_configured", "detail": "", "checked_at": None}
-        assert ds["b"] == {"status": "available", "detail": "", "checked_at": ts.isoformat()}
-        assert ds["c"] == {"status": "unavailable", "detail": "", "checked_at": ts.isoformat()}
-        assert ds["d"] == {"status": "error", "detail": "conn refused", "checked_at": ts.isoformat()}
+        assert result["status"] == "unverified"
+        assert "data_sources" not in result
+        assert "conn refused" not in str(result)
 
     def test_probe_failure_does_not_corrupt_brief_output_shape(self):
-        """Missing/broken probe must not remove data_sources key from brief."""
+        """Missing source proof must not leak probe details as brief content."""
         result = self._call_module({
             "runtime": SourceStatus(status="error", detail="timeout"),
             "workflow": SourceStatus(status="not_configured"),
         })
-        assert "data_sources" in result
-        assert "runtime" in result["data_sources"]
-        assert "workflow" in result["data_sources"]
+        assert result["status"] == "unverified"
+        assert "data_sources" not in result
+        assert "agent_brief" not in result

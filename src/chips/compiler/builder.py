@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import re
 import time
 import uuid
 from collections.abc import Sequence
@@ -46,6 +48,7 @@ from chips.compiler.retrieval import (
 )
 from chips.compiler.structural import retrieve_structural
 from chips.compiler.task_anchors import resolve_task_anchor_files
+from chips.compiler.source_proof import current_clean_revision
 from chips.harvester.embedding import TextEmbedder, embedding_space_identity
 from chips.harvester.repository_scope import RepositoryScope
 from chips.mcp.tools.runtime import probe_runtime
@@ -84,6 +87,23 @@ logger = logging.getLogger(__name__)
 # build() calls within the window reuse the last probe result instead of
 # re-probing. See docs/known_limitations.md L6.
 _PROBE_CACHE_TTL_SECONDS = 30.0
+
+
+def _memory_source_identity(memory: dict) -> str:
+    """Stable identity for the same source fact across independent stores."""
+    canonical = json.dumps(
+        {
+            "source": memory.get("source"),
+            "evidence_refs": memory.get("evidence_refs") or [],
+            "type": memory.get("type"),
+            "scope": memory.get("scope"),
+            "content": memory["content"],
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _structural_items_cover(items: list[dict], anchors: list[str]) -> bool:
@@ -363,6 +383,7 @@ class BriefBuilder:
         tenant_id: str | None = None,
         repo_root: Path | None = None,
         allow_live_probes: bool = True,
+        include_compressed_context: bool = True,
     ) -> ContextBrief:
         from chips.tenant import require_tenant
         require_tenant(tenant_id)
@@ -409,7 +430,10 @@ class BriefBuilder:
             # Rerank soft items using cross-encoder so query-item relevance beats raw scores.
             ranked, soft_items = self._rerank(task, ranked, soft_items)
 
-            compressed, compression_trace = self._compress(task, hard_constraints, soft_items)
+            compressed, compression_trace = (
+                self._compress(task, hard_constraints, soft_items)
+                if include_compressed_context else ("", {})
+            )
 
             latency_ms = int((time.monotonic() - start) * 1000)
             brief_id = uuid.uuid4()
@@ -476,6 +500,7 @@ class BriefBuilder:
         tenant_id: str | None = None,
         repo_root: Path | None = None,
         allow_live_probes: bool = True,
+        include_compressed_context: bool = True,
     ) -> ContextBrief:
         """Build a brief and append its Foundation decision row (one per brief).
 
@@ -491,6 +516,7 @@ class BriefBuilder:
             tenant_id=tenant_id,
             repo_root=repo_root,
             allow_live_probes=allow_live_probes,
+            include_compressed_context=include_compressed_context,
         )
         record_brief_decision(self._conn, brief, files=files)
         return brief
@@ -517,6 +543,10 @@ class BriefBuilder:
         adjustments = learning.load_adjustments(tenant_id=tenant_id)
 
         with start_span("chips.retrieve", kind=SpanKind.RETRIEVER) as retrieve_span:
+            source_root = repo_root or (
+                Path(os.environ["CHIPS_REPO_ROOT"])
+                if os.environ.get("CHIPS_REPO_ROOT") else None
+            )
             memories = retrieve_memories(
                 self._conn,
                 embedding,
@@ -538,9 +568,14 @@ class BriefBuilder:
             # semantically retrieved historical commits, then verify them with raw Git signals.
             repository_scope = getattr(self, "_repository_scope", None)
             if files:
+                source_revision = (
+                    current_clean_revision(source_root, files)
+                    if source_root is not None else None
+                )
                 file_selection = explicit_file_selection(
                     files,
                     repository_id=(repository_scope.repository_id if repository_scope else None),
+                    source_commit_ids=(source_revision,) if source_revision else (),
                 )
                 effective_files = [item.path for item in file_selection.items]
             elif repository_scope is not None:
@@ -570,23 +605,51 @@ class BriefBuilder:
                     if path not in effective_files:
                         effective_files.append(path)
 
+            # Caller-selected files already fix the search scope. Prefer exact
+            # symbol names appearing in the task over the first declarations in
+            # each file; the AST layer ignores names that are not real symbols.
+            structural_anchor_names = task_anchor_names
+            if files and task:
+                structural_anchor_names = list(dict.fromkeys(
+                    re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", task)
+                ))
+
             # Structural retrieval remains available under a governor shortcut so
             # current-source anchors can prove the shortcut is safe.
             structural_items: list[dict] = []
             if effective_files:
                 try:
-                    if task_anchor_names:
+                    if structural_anchor_names:
                         structural_items = retrieve_structural(
                             effective_files,
-                            base_path=repo_root,
-                            anchor_names=task_anchor_names,
+                            base_path=source_root,
+                            anchor_names=structural_anchor_names,
                         )
-                    else:
+                    if not structural_items and structural_anchor_names != task_anchor_names:
+                        # Task words named no real symbol; keep the pre-existing
+                        # resolved-anchor / first-declarations behaviour.
+                        structural_items = (
+                            retrieve_structural(
+                                effective_files,
+                                base_path=source_root,
+                                anchor_names=task_anchor_names,
+                            )
+                            if task_anchor_names
+                            else retrieve_structural(effective_files, base_path=source_root)
+                        )
+                    elif not structural_anchor_names:
                         structural_items = retrieve_structural(
                             effective_files,
-                            base_path=repo_root,
+                            base_path=source_root,
                         )
                     observe_structural_retrieval(status="success")
+                    source_revision = (
+                        current_clean_revision(source_root, effective_files)
+                        if source_root is not None else None
+                    )
+                    if source_revision:
+                        for item in structural_items:
+                            item["source_revision"] = source_revision
                 except Exception as exc:
                     logger.warning("structural retrieval failed: %s", exc)
                     observe_structural_retrieval(status="error")
@@ -751,12 +814,19 @@ class BriefBuilder:
         soft_items: list[SoftContextItem] = []
         for m in memories:
             if m.get("type") not in ("invariant", "contract"):
+                source = m.get("source")
+                evidence_refs = m.get("evidence_refs") or []
                 soft_items.append(
                     SoftContextItem(
-                        item_id=str(m.get("id", "")),
+                        item_id=_memory_source_identity(m),
                         category="memory",
                         text=m["content"],
                         score=score_by_id.get(str(m.get("id", "")), 0.0),
+                        refs={
+                            "memory_id": str(m.get("id", "")),
+                            "source": source,
+                            "evidence_refs": evidence_refs,
+                        },
                     )
                 )
         for d in diffs:
@@ -796,12 +866,26 @@ class BriefBuilder:
                 )
             )
         for s in structural_items:
+            source_quote = s.get("source_quote")
+            source_revision = s.get("source_revision")
+            source_refs = (
+                {"evidence_refs": [{
+                    "revision": source_revision,
+                    "path": s["file"],
+                    "start_line": s["start_line"],
+                    "end_line": s["end_line"],
+                    "quote": source_quote,
+                }]}
+                if isinstance(source_quote, str) and isinstance(source_revision, str)
+                else {}
+            )
             soft_items.append(
                 SoftContextItem(
                     item_id=s["item_id"],
                     category="structural",
-                    text=s["text"],
+                    text=source_quote if source_refs and isinstance(source_quote, str) else s["text"],
                     score=0.0,
+                    refs=source_refs,
                 )
             )
         soft_items.sort(key=lambda item: (-item.score, item.item_id))

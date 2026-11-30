@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -47,7 +47,13 @@ def test_build_passes_replay_root_to_structural_retrieval(conn, tmp_path):
             repo_root=tmp_path,
         )
 
-    structural.assert_called_once_with(["src/auth.py"], base_path=tmp_path)
+    assert structural.call_count == 2
+    # Task words are tried as symbol anchors first; when none names a real
+    # symbol, the unanchored first-declarations fallback must still run.
+    assert structural.call_args_list[0] == call(
+        ["src/auth.py"], base_path=tmp_path, anchor_names=["fix", "the", "login", "crash"],
+    )
+    assert structural.call_args_list[-1] == call(["src/auth.py"], base_path=tmp_path)
 
 
 def test_build_records_latency(conn):

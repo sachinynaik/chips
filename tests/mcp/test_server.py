@@ -1,6 +1,13 @@
 """MCP server wiring tests — verifies the bus app and tool registrations."""
 from uuid import uuid4
 from unittest.mock import MagicMock, patch
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _verified_source_fixture():
+    with patch("chips.mcp.modules.brief.source_proof_issues", return_value=[]):
+        yield
 
 
 def test_server_app_exists():
@@ -278,8 +285,6 @@ def test_get_context_brief_serializes_evidence_bundle_with_fragility_finding():
 
         result = get_context_brief(task="fix crash", scope="auth")
 
-    assert result["evidence_bundle"]["bundle_id"] == str(fake_brief.evidence_bundle.bundle_id)
-    assert result["evidence_bundle"]["constraints"] == []
-    assert result["evidence_bundle"]["evidence"][0]["evidence_id"] == "find:abc123def456"
-    assert result["evidence_bundle"]["evidence"][0]["kind"] == "finding"
-    assert "Fragility" in result["evidence_bundle"]["evidence"][0]["text"]
+    assert result["status"] == "unverified"
+    assert "evidence_bundle" not in result
+    assert "Fragility" not in str(result)

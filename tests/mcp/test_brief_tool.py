@@ -10,6 +10,13 @@ from chips.compiler.file_selection import FileSelection, FileSelectionOrigin, Se
 _TENANT = "aaaaaaaa-0000-0000-0000-000000000001"
 
 
+@pytest.fixture(autouse=True)
+def _verified_source_fixture():
+    # Serializer tests use synthetic briefs; proof behavior has dedicated Git tests.
+    with patch("chips.mcp.modules.brief.source_proof_issues", return_value=[]):
+        yield
+
+
 def _fake_brief(task: str, tenant_id: str | None = None) -> ContextBrief:
     import uuid
     from datetime import datetime, timezone
@@ -43,6 +50,23 @@ def _fake_brief(task: str, tenant_id: str | None = None) -> ContextBrief:
     )
 
 
+def test_unverified_brief_exposes_no_claims():
+    with (
+        patch("chips.mcp.server._get_embedder", return_value=MagicMock()),
+        patch("chips.mcp.server._get_conn", return_value=MagicMock()),
+        patch("chips.mcp.server.BriefBuilder") as builder_cls,
+        patch("chips.mcp.modules.brief.source_proof_issues", return_value=["missing source"]),
+    ):
+        builder_cls.return_value.build_and_log.return_value = _fake_brief("fix crash")
+        from chips.mcp.server import get_context_brief
+        result = get_context_brief(task="fix crash")
+    assert result["status"] == "unverified"
+    assert result["source_proof_issues"] == ["missing source"]
+    assert "agent_brief" not in result
+    assert "compressed_context" not in result
+    assert "hard_constraints" not in result
+
+
 def test_get_context_brief_tool_exists():
     from chips.mcp import server
     assert hasattr(server, "get_context_brief")
@@ -60,37 +84,22 @@ def test_get_context_brief_returns_dict_with_expected_keys():
         from chips.mcp.server import get_context_brief
         result = get_context_brief(task="fix crash")
 
-    assert result["task"] == "fix crash"
-    assert result["task_kind"] == "bugfix"
-    assert result["compressed_context"] == "context summary"
+    assert result["agent_brief"]["task"] == "fix crash"
+    assert result["agent_brief"]["task_kind"] == "bugfix"
+    assert "compressed_context" not in result
     assert "brief_id" in result
     assert "latency_ms" in result
-    assert result["file_selection"] == {
+    assert result["agent_brief"]["file_selection"] == {
         "origin": "inferred",
         "repository_id": "81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa",
         "candidate_limit": 30,
         "items": [{"path": "src/auth.py", "source_commit_ids": ["sha-auth"]}],
         "rejected_candidate_count": 0,
     }
-    assert result["agent_brief"] == {
-        "schema_version": 1,
-        "task": "fix crash",
-        "task_kind": "bugfix",
-        "scope": None,
-        "constraints": [],
-        "forbidden_edits": [],
-        "allowed_edits": [],
-        "file_selection": result["file_selection"],
-        "files": [],
-        "symbols": [],
-        "related_tests": [],
-        "data_sources": {
-            "file_signals": {"status": "not_configured", "detail": "no files provided to build()"},
-            "runtime": {"status": "not_configured", "detail": ""},
-            "workflow": {"status": "not_configured", "detail": ""},
-        },
-        "evidence": [],
-    }
+    assert result["status"] == "verified"
+    assert result["agent_brief"]["task"] == "fix crash"
+    assert len(result["agent_brief_sha256"]) == 64
+    assert "source_proof_issues" not in result
 
 
 def test_get_context_brief_passes_scope_to_builder():
@@ -106,7 +115,8 @@ def test_get_context_brief_passes_scope_to_builder():
         get_context_brief(task="add feature", scope="payments")
 
     mock_cls.return_value.build_and_log.assert_called_once_with(
-        "add feature", scope="payments", files=None, tenant_id=None
+        "add feature", scope="payments", files=None, tenant_id=None,
+        include_compressed_context=False,
     )
 
 
@@ -144,9 +154,11 @@ def test_get_context_brief_threads_tenant_id_to_builder():
         result = get_context_brief(task="fix crash", tenant_id=_TENANT)
 
     mock_cls.return_value.build_and_log.assert_called_once_with(
-        "fix crash", scope=None, files=None, tenant_id=_TENANT
+        "fix crash", scope=None, files=None, tenant_id=_TENANT,
+        include_compressed_context=False,
     )
-    assert result["tenant_id"] == _TENANT
+    assert result["status"] == "verified"
+    assert "tenant_id" not in result
 
 
 def test_get_context_brief_raises_when_require_tenant_set_and_none_passed(monkeypatch):
@@ -198,10 +210,10 @@ def test_get_context_brief_data_sources_shape_matches_contract():
         from chips.mcp.server import get_context_brief
         result = get_context_brief(task="fix crash")
 
-    assert "data_sources" in result
-    for key, source in result["data_sources"].items():
-        assert set(source.keys()) == {"status", "detail", "checked_at"}, (
-            f"data_sources[{key!r}] has unexpected keys: {set(source.keys())}"
+    assert "data_sources" not in result
+    for key, source in result["agent_brief"]["data_sources"].items():
+        assert set(source.keys()) == {"status", "detail"}, (
+            f"agent_brief.data_sources[{key!r}] has unexpected keys: {set(source.keys())}"
         )
         assert isinstance(source["status"], str)
         assert isinstance(source["detail"], str)
@@ -220,9 +232,9 @@ def test_get_context_brief_data_sources_known_keys_present():
         from chips.mcp.server import get_context_brief
         result = get_context_brief(task="fix crash")
 
-    assert "runtime" in result["data_sources"]
-    assert "workflow" in result["data_sources"]
-    assert "file_signals" in result["data_sources"]
+    assert "runtime" in result["agent_brief"]["data_sources"]
+    assert "workflow" in result["agent_brief"]["data_sources"]
+    assert "file_signals" in result["agent_brief"]["data_sources"]
 
 
 def test_get_context_brief_data_sources_status_vocabulary():
@@ -239,7 +251,7 @@ def test_get_context_brief_data_sources_status_vocabulary():
         from chips.mcp.server import get_context_brief
         result = get_context_brief(task="fix crash")
 
-    for key, source in result["data_sources"].items():
+    for key, source in result["agent_brief"]["data_sources"].items():
         assert source["status"] in valid_statuses, (
             f"data_sources[{key!r}].status={source['status']!r} not in vocabulary"
         )

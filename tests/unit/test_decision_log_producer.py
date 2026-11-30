@@ -90,6 +90,7 @@ def test_build_and_log_builds_then_records_once():
         tenant_id="x",
         repo_root=None,
         allow_live_probes=True,
+        include_compressed_context=True,
     )
     m_record.assert_called_once_with(builder._conn, fake, files=["f.py"])
     assert out is fake

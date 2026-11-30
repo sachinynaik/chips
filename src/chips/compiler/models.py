@@ -39,6 +39,7 @@ class SoftContextItem:
     category: Literal["memory", "diff", "finding", "file", "structural", "generic"]
     text: str
     score: float = 0.0
+    refs: dict = field(default_factory=dict)
 
 
 @dataclass

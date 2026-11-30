@@ -252,6 +252,9 @@ def retrieve_structural(
         results.append({
             "item_id": f"struct:{normalize_path(sym.file_path)}:{sym.name}",
             "text": f"[{sym.kind}] {sym.name} ({posix_basename(sym.file_path)}:{sym.start_line})\n{rendered}",
+            "source_quote": sym.body_text if bodies else rendered,
+            "start_line": sym.start_line,
+            "end_line": sym.end_line,
             "kind": sym.kind,
             "file": sym.file_path,
             "callees": sym.callees,

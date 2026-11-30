@@ -30,6 +30,7 @@ def search_memory(
             "content": r.content,
             "confidence": r.confidence,
             "source": r.source,
+            "evidence_refs": r.evidence_refs,
             "tags": r.tags,
             "structured_findings": r.structured_findings,
             "score": None,

@@ -108,7 +108,7 @@ def test_every_supported_status_round_trips_and_unknown_status_fails_closed() ->
     raise AssertionError("unknown source statuses must fail closed")
 
 
-def test_mcp_wire_retains_file_signals_source_status() -> None:
+def test_mcp_withholds_unverified_file_signal_status() -> None:
     from chips.mcp.modules.brief import BriefModule
 
     brief = _build_without_file_candidates(None)
@@ -120,8 +120,20 @@ def test_mcp_wire_retains_file_signals_source_status() -> None:
             tenant_id="evaluator",
         )
 
-    assert result["data_sources"]["file_signals"]["status"] == "not_provided"
+    assert result["status"] == "unverified"
+    assert "data_sources" not in result
+    assert brief.data_sources["file_signals"].status == "not_provided"
     connection.close.assert_called_once()
+
+
+def test_agent_projection_retains_file_signals_source_status() -> None:
+    """A verified MCP brief serves source status only through this projection."""
+    from chips.compiler.agent_brief import context_brief_to_agent_projection
+
+    projection = context_brief_to_agent_projection(_build_without_file_candidates(None))
+
+    assert projection is not None
+    assert projection["data_sources"]["file_signals"]["status"] == "not_provided"
 
 
 def main() -> None:
@@ -129,7 +141,8 @@ def main() -> None:
     test_absent_and_empty_file_inputs_are_not_reported_as_infrastructure_outages()
     test_governor_short_circuit_preserves_selected_file_and_test_evidence()
     test_every_supported_status_round_trips_and_unknown_status_fails_closed()
-    test_mcp_wire_retains_file_signals_source_status()
+    test_mcp_withholds_unverified_file_signal_status()
+    test_agent_projection_retains_file_signals_source_status()
 
 
 if __name__ == "__main__":

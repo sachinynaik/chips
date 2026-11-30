@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Callable
 
 import psycopg
 from mcp.server.fastmcp import FastMCP
 
-from chips.compiler.agent_brief import context_brief_to_agent_projection
+from chips.compiler.agent_brief import agent_brief_sha256, context_brief_to_agent_projection
 from chips.compiler.builder import BriefBuilder
 from chips.compiler.compressor import OllamaCompressor
 from chips.compiler.file_selection import FileSelection
 from chips.compiler.models import ContextBrief, EvidenceBundle, EvidenceItem
 from chips.compiler.policy import PolicyLoader
+from chips.compiler.source_proof import agent_projection_source_proof_issues, source_proof_issues
 from chips.harvester.embedding import TextEmbedder
 from chips.harvester.repository_scope import RepositoryScope
 
@@ -71,6 +74,26 @@ def agent_brief_to_wire(brief: ContextBrief) -> dict | None:
     return context_brief_to_agent_projection(brief)
 
 
+def verified_agent_brief_to_wire(brief: ContextBrief) -> tuple[dict | None, list[str]]:
+    """Never serve agent claims without exact, resolvable source proofs."""
+    configured_root = os.environ.get("CHIPS_REPO_ROOT")
+    issues = source_proof_issues(
+        brief, Path(configured_root) if configured_root else None,
+    )
+    if issues:
+        return None, issues
+    projection = agent_brief_to_wire(brief)
+    if projection is None:
+        return None, ["canonical agent projection is unavailable"]
+    if configured_root is not None:
+        projection_issues = agent_projection_source_proof_issues(
+            projection, Path(configured_root),
+        )
+        if projection_issues:
+            return None, projection_issues
+    return projection, []
+
+
 class BriefModule:
     name = "brief"
 
@@ -108,45 +131,26 @@ class BriefModule:
                 repository_scope=self._repository_scope,
             )
             brief = builder.build_and_log(
-                task, scope=scope, files=files, tenant_id=tenant_id
+                task, scope=scope, files=files, tenant_id=tenant_id,
+                include_compressed_context=False,
             )
         finally:
             conn.close()
 
+        agent_brief, proof_issues = verified_agent_brief_to_wire(brief)
+        if proof_issues:
+            return {
+                "status": "unverified",
+                "brief_id": str(brief.brief_id),
+                "source_proof_issues": proof_issues,
+            }
         return {
+            "status": "verified",
             "brief_id": str(brief.brief_id),
-            "task": brief.task,
-            "task_kind": brief.task_kind,
-            "scope": brief.scope,
-            "tenant_id": brief.tenant_id,
             "generated_at": brief.generated_at.isoformat(),
             "latency_ms": brief.latency_ms,
-            "hard_constraints": brief.hard_constraints,
-            "compressed_context": brief.compressed_context,
-            "schema_version": brief.schema_version,
-            "data_sources": {
-                k: {
-                    "status": v.status,
-                    "detail": v.detail,
-                    "checked_at": v.checked_at.isoformat() if v.checked_at else None,
-                }
-                for k, v in brief.data_sources.items()
-            },
-            "ranked_signals": [
-                {
-                    "item_id": s.item_id,
-                    "item_type": s.item_type,
-                    "score": s.score,
-                    "signal_breakdown": s.signal_breakdown,
-                }
-                for s in brief.ranked_signals
-            ],
-            "retrieved_memories": brief.retrieved.memories,
-            "forbidden_edits": brief.forbidden_edits,
-            "allowed_edits": brief.allowed_edits,
-            "file_selection": file_selection_to_wire(brief.file_selection),
-            "evidence_bundle": evidence_bundle_to_wire(brief.evidence_bundle),
-            "agent_brief": agent_brief_to_wire(brief),
+            "agent_brief": agent_brief,
+            "agent_brief_sha256": agent_brief_sha256(agent_brief) if agent_brief else None,
         }
 
     def register(self, app: FastMCP) -> None:

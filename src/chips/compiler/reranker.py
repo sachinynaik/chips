@@ -98,6 +98,7 @@ def rerank(
             category=item.category,
             text=item.text,
             score=round(merged, 4),
+            refs=item.refs,
         ))
         seen_ids.add(item.item_id)
         if item.item_id in signal_map:

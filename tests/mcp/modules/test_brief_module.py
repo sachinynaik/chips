@@ -1,8 +1,15 @@
 """RED: BriefModule tests."""
 from unittest.mock import MagicMock, patch
+import pytest
 
 from chips.compiler.file_selection import FileSelection, FileSelectionOrigin, SelectedFile
 from chips.harvester.repository_scope import RepositoryScope
+
+
+@pytest.fixture(autouse=True)
+def _verified_source_fixture():
+    with patch("chips.mcp.modules.brief.source_proof_issues", return_value=[]):
+        yield
 
 
 def _make_module():
@@ -102,12 +109,11 @@ def test_get_context_brief_builds_and_returns_dict():
         module = _make_module()
         result = module.get_context_brief(task="fix login", scope="auth")
 
-    assert result["task"] == "fix login"
-    assert result["scope"] == "auth"
+    assert result["status"] == "unverified"
     assert "brief_id" in result
-    assert "hard_constraints" in result
-    assert "compressed_context" in result
-    assert "ranked_signals" in result
+    assert "hard_constraints" not in result
+    assert "compressed_context" not in result
+    assert "ranked_signals" not in result
 
 
 def test_get_context_brief_uses_the_shared_agent_projection_serializer():
@@ -133,14 +139,15 @@ def test_get_context_brief_uses_the_shared_agent_projection_serializer():
     with (
         patch("chips.mcp.modules.brief.BriefBuilder") as builder_cls,
         patch(
-            "chips.mcp.modules.brief.agent_brief_to_wire",
-            return_value={"schema_version": 1, "evidence": []},
+            "chips.mcp.modules.brief.verified_agent_brief_to_wire",
+            return_value=({"schema_version": 1, "evidence": []}, []),
         ) as serializer,
     ):
         builder_cls.return_value.build_and_log.return_value = fake_brief
         result = _make_module().get_context_brief("fix login", scope="auth")
 
     assert result["agent_brief"] == {"schema_version": 1, "evidence": []}
+    assert result["status"] == "verified"
     serializer.assert_called_once_with(fake_brief)
 
 
@@ -163,7 +170,8 @@ def test_get_context_brief_passes_task_and_scope_to_builder():
         module.get_context_brief(task="add feature X", scope="payments")
 
     mock_builder.build_and_log.assert_called_once_with(
-        "add feature X", scope="payments", files=None, tenant_id=None
+        "add feature X", scope="payments", files=None, tenant_id=None,
+        include_compressed_context=False,
     )
 
 
@@ -191,7 +199,8 @@ def test_get_context_brief_threads_tenant_id_to_builder():
         module.get_context_brief(task="fix crash", scope="auth", tenant_id=_TENANT)
 
     mock_builder.build_and_log.assert_called_once_with(
-        "fix crash", scope="auth", files=None, tenant_id=_TENANT
+        "fix crash", scope="auth", files=None, tenant_id=_TENANT,
+        include_compressed_context=False,
     )
 
 
@@ -230,14 +239,9 @@ def test_get_context_brief_serializes_data_sources_to_dict():
         mock_builder_cls.return_value = mock_builder
         result = _make_module().get_context_brief(task="fix crash")
 
-    assert "data_sources" in result
-    assert result["data_sources"]["runtime"] == {"status": "not_configured", "detail": "", "checked_at": None}
-    assert result["data_sources"]["workflow"] == {"status": "error", "detail": "refused", "checked_at": None}
-    assert result["data_sources"]["file_signals"] == {
-        "status": "not_provided",
-        "detail": "no caller-supplied files or inferred candidates",
-        "checked_at": None,
-    }
+    assert result["status"] == "unverified"
+    assert "data_sources" not in result
+    assert "agent_brief" not in result
 
 
 def test_get_context_brief_serializes_evidence_bundle_with_fragility_finding():
@@ -281,8 +285,6 @@ def test_get_context_brief_serializes_evidence_bundle_with_fragility_finding():
         mock_builder_cls.return_value = mock_builder
         result = _make_module().get_context_brief(task="fix crash", scope="auth")
 
-    assert result["evidence_bundle"]["bundle_id"] == str(fake_brief.evidence_bundle.bundle_id)
-    assert result["evidence_bundle"]["constraints"] == []
-    assert result["evidence_bundle"]["evidence"][0]["evidence_id"] == "find:abc123def456"
-    assert result["evidence_bundle"]["evidence"][0]["kind"] == "finding"
-    assert "Fragility" in result["evidence_bundle"]["evidence"][0]["text"]
+    assert result["status"] == "unverified"
+    assert "evidence_bundle" not in result
+    assert "Fragility" not in str(result)

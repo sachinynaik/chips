@@ -104,6 +104,24 @@ def test_explicit_selection_rejects_unsafe_paths_and_deduplicates_once() -> None
         explicit_file_selection(["../secret"], repository_id=_REPOSITORY_ID)
 
 
+
+def test_explicit_selection_preserves_declared_commit_provenance() -> None:
+    selection = explicit_file_selection(
+        ["src/chips/mcp/modules/feedback.py"],
+        repository_id=_REPOSITORY_ID,
+        source_commit_ids=("a" * 40,),
+    )
+
+    assert selection.items[0].source_commit_ids == ("a" * 40,)
+
+    with pytest.raises(ValueError, match="source_commit_ids"):
+        explicit_file_selection(
+            ["src/chips/mcp/modules/feedback.py"],
+            repository_id=_REPOSITORY_ID,
+            source_commit_ids=("",),
+        )
+
+
 _PATH_SEGMENT = st.text(
     alphabet="abcdefghijklmnopqrstuvwxyz0123456789_-",
     min_size=1,

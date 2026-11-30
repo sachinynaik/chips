@@ -55,8 +55,11 @@ def explicit_file_selection(
     paths: Sequence[str],
     *,
     repository_id: UUID | None,
+    source_commit_ids: tuple[str, ...] = (),
 ) -> FileSelection:
     """Validate and canonicalize caller paths before any retrieval consumes them."""
+    if any(not source_id for source_id in source_commit_ids) or len(set(source_commit_ids)) != len(source_commit_ids):
+        raise ValueError("source_commit_ids must contain unique nonblank values")
     selected_paths: list[str] = []
     seen: set[str] = set()
     for path in paths:
@@ -70,7 +73,10 @@ def explicit_file_selection(
         origin=FileSelectionOrigin.EXPLICIT,
         repository_id=repository_id,
         candidate_limit=None,
-        items=tuple(SelectedFile(path=path, source_commit_ids=()) for path in selected_paths),
+        items=tuple(
+            SelectedFile(path=path, source_commit_ids=source_commit_ids)
+            for path in selected_paths
+        ),
     )
 
 

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import time
 
+from chips.compiler.agent_brief import agent_brief_sha256
+
 # Re-export these into the server namespace so tests can patch them directly.
 from chips.compiler.builder import BriefBuilder  # noqa: F401
 from chips.compiler.learning import BriefLearningService
@@ -24,9 +26,7 @@ from chips.mcp.bus import (
     main,  # noqa: F401
 )
 from chips.mcp.modules.brief import (
-    agent_brief_to_wire,
-    evidence_bundle_to_wire,
-    file_selection_to_wire,
+    verified_agent_brief_to_wire,
 )
 from chips.harvester.repository_scope import repository_scope_from_environment
 from chips.mcp.tools.health import get_harvester_health as _get_harvester_health
@@ -63,32 +63,25 @@ def get_context_brief(
                 repository_scope=repository_scope_from_environment(),
             )
             brief = builder.build_and_log(
-                task, scope=scope, files=files, tenant_id=tenant_id
+                task, scope=scope, files=files, tenant_id=tenant_id,
+                include_compressed_context=False,
             )
         finally:
             conn.close()
+    agent_brief, proof_issues = verified_agent_brief_to_wire(brief)
+    if proof_issues:
+        return {
+            "status": "unverified",
+            "brief_id": str(brief.brief_id),
+            "source_proof_issues": proof_issues,
+        }
     return {
+        "status": "verified",
         "brief_id": str(brief.brief_id),
-        "task": brief.task,
-        "task_kind": brief.task_kind,
-        "scope": brief.scope,
-        "tenant_id": brief.tenant_id,
         "generated_at": brief.generated_at.isoformat(),
         "latency_ms": brief.latency_ms,
-        "hard_constraints": brief.hard_constraints,
-        "compressed_context": brief.compressed_context,
-        "schema_version": brief.schema_version,
-        "data_sources": {
-            k: {
-                "status": v.status,
-                "detail": v.detail,
-                "checked_at": v.checked_at.isoformat() if v.checked_at else None,
-            }
-            for k, v in brief.data_sources.items()
-        },
-        "file_selection": file_selection_to_wire(brief.file_selection),
-        "evidence_bundle": evidence_bundle_to_wire(brief.evidence_bundle),
-        "agent_brief": agent_brief_to_wire(brief),
+        "agent_brief": agent_brief,
+        "agent_brief_sha256": agent_brief_sha256(agent_brief) if agent_brief else None,
     }
 
 

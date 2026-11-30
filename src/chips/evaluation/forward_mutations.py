@@ -52,9 +52,11 @@ def file_signal_contract_mutations() -> tuple[TargetedMutation, ...]:
         ),
         TargetedMutation(
             "mcp-file-signals-omission",
-            "src/chips/mcp/modules/brief.py",
-            "for k, v in brief.data_sources.items()",
-            "for k, v in brief.data_sources.items() if k != 'file_signals'",
+            # The MCP brief now serves source status only through the agent
+            # projection, so the omission mutant targets that projection.
+            "src/chips/compiler/agent_brief.py",
+            "for name, status in sorted(brief.data_sources.items())",
+            "for name, status in sorted(brief.data_sources.items()) if name != 'file_signals'",
         ),
         TargetedMutation(
             "snapshot-unknown-status-coercion",

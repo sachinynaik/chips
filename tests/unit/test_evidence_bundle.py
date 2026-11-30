@@ -52,6 +52,50 @@ def test_memory_and_diff_get_prefixed_ids():
     assert by["mem:11111111-1111-1111-1111-111111111111"].weight == 0.7  # soft score carried
 
 
+def test_memory_evidence_preserves_provenance_through_projection():
+    from datetime import datetime, timezone
+
+    from chips.compiler.agent_brief import context_brief_to_agent_projection
+    from chips.compiler.models import ContextBrief, RetrievedItems
+
+    refs = {"memory_id": "row-1", "source": "abc123", "evidence_refs": [{"path": "src/app.py"}]}
+    item = SoftContextItem(item_id="stable-key", category="memory", text="Fact", refs=refs)
+    bundle = assemble_evidence_bundle(uuid4(), [], [item])
+    brief = ContextBrief(
+        brief_id=bundle.bundle_id, task="Task", scope=None,
+        generated_at=datetime.now(timezone.utc), latency_ms=1,
+        task_kind="implementation", retrieved=RetrievedItems(),
+        ranked_signals=[], hard_constraints=[], compressed_context="",
+        evidence_bundle=bundle,
+    )
+    assert bundle.evidence[0].refs == refs
+    assert context_brief_to_agent_projection(brief)["evidence"][0]["refs"] == {
+        "source": "abc123", "evidence_refs": [{"path": "src/app.py"}],
+    }
+
+
+def test_memory_source_identity_is_independent_of_database_row_id():
+    from chips.compiler.builder import _memory_source_identity
+
+    fact = {"id": "row-a", "source": "commit-a", "evidence_refs": [{"path": "a.py"}],
+            "type": "lesson", "scope": "repo", "content": "Fact"}
+    same_fact = {**fact, "id": "row-b"}
+    other_source = {**fact, "source": "commit-b"}
+    assert _memory_source_identity(fact) == _memory_source_identity(same_fact)
+    assert _memory_source_identity(fact) != _memory_source_identity(other_source)
+
+
+def test_agent_content_hash_ignores_run_envelope_but_tracks_source_changes():
+    from copy import deepcopy
+    from chips.compiler.agent_brief import agent_brief_sha256
+
+    payload = {"task": "Fix", "evidence": [{"evidence_id": "mem:a", "refs": {"source": "a"}}]}
+    same_content = deepcopy(payload)
+    assert agent_brief_sha256(payload) == agent_brief_sha256(same_content)
+    same_content["evidence"][0]["refs"]["source"] = "b"
+    assert agent_brief_sha256(payload) != agent_brief_sha256(same_content)
+
+
 def test_constraints_become_constraint_items_weight_one():
     c = _constraint()
     bundle = assemble_evidence_bundle(uuid4(), [c], [])
@@ -102,7 +146,10 @@ def test_constraint_provenance_populates_refs_and_label():
     bundle = assemble_evidence_bundle(uuid4(), [c], [])
     ci = bundle.constraints[0]
     assert ci.label == "GoRule-104"  # source_ref preferred over text snippet
-    assert ci.refs == {"source_kind": "bandit", "source_ref": "GoRule-104"}
+    assert ci.refs == {
+        "rendered_text": "MUST NOT: never call os.system",
+        "source_kind": "bandit", "source_ref": "GoRule-104",
+    }
 
 
 def test_empty_prefixed_id_is_skipped():
