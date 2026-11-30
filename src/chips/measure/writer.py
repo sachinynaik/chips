@@ -15,7 +15,7 @@ class MeasurementRefused(ValueError):
     """A row would carry content that measurement must never store."""
 
 
-_COMMON = {"kind", "agent", "session_id", "repo"}
+_COMMON = {"kind", "agent", "session_id", "repo", "repo_resolved_by", "cwd_leaf"}
 _FIELDS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     # kind: (allowed fields, required fields)
     "claude_session": (frozenset(_COMMON | {

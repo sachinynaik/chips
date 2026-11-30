@@ -8,9 +8,12 @@ inspected solely to recognise markers and is never copied.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import datetime
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Any
+
+from chips.measure.repo import cwd_leaf, resolve_repo
 
 _CLEAR_MARKER = "<command-name>/clear</command-name>"
 
@@ -22,12 +25,6 @@ def _parse_ts(value: object) -> datetime | None:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
-
-
-def _repo_name(cwd: object) -> str | None:
-    if not isinstance(cwd, str) or not cwd:
-        return None
-    return PureWindowsPath(cwd.replace("\\\\?\\", "")).name or None
 
 
 def _is_clear(content: object) -> bool:
@@ -64,8 +61,12 @@ def _context(usage: dict) -> int:
     )
 
 
+Resolver = Callable[[str | None], tuple[str | None, str]]
+
+
 def scan_claude_transcript(
     path: Path, *, since: datetime, until: datetime | None = None,
+    resolve: Resolver = resolve_repo,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """Return (session row, segment rows), or (None, []) when nothing is in the window."""
     session_id = path.stem
@@ -73,7 +74,7 @@ def scan_claude_transcript(
     totals = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
     peak = 0
     user_prompts = clears = compactions = 0
-    repo: str | None = None
+    cwd: str | None = None
     first = last = None
     segments: list[dict[str, Any]] = []
     seg_requests = 0
@@ -108,7 +109,8 @@ def scan_claude_transcript(
                 continue
             first = first or ts
             last = ts
-            repo = repo or _repo_name(entry.get("cwd"))
+            if cwd is None and isinstance(entry.get("cwd"), str) and entry["cwd"]:
+                cwd = entry["cwd"]
             message = entry.get("message") or {}
             if entry.get("isCompactSummary"):
                 compactions += 1
@@ -140,6 +142,7 @@ def scan_claude_transcript(
     if not seen:
         return None, []
     close_segment("end")
+    repo, resolved_by = resolve(cwd)
     for segment in segments:
         segment["repo"] = repo
     context_total = totals["input"] + totals["cache_write"] + totals["cache_read"]
@@ -148,6 +151,8 @@ def scan_claude_transcript(
         "agent": "claude",
         "session_id": session_id,
         "repo": repo,
+        "repo_resolved_by": resolved_by,
+        "cwd_leaf": cwd_leaf(cwd),
         "start": first.isoformat() if first else None,
         "end": last.isoformat() if last else None,
         "requests": len(seen),

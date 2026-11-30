@@ -51,7 +51,9 @@ def _transcript(tmp_path: Path) -> Path:
 
 
 def test_session_row_counts_requests_tokens_and_boundaries(tmp_path):
-    session, _ = scan_claude_transcript(_transcript(tmp_path), since=SINCE)
+    session, _ = scan_claude_transcript(
+        _transcript(tmp_path), since=SINCE, resolve=lambda cwd: ("spacemate_chat_system", "git"),
+    )
 
     assert session["kind"] == "claude_session"
     assert session["session_id"] == "abc-session"
@@ -95,3 +97,27 @@ def test_entries_before_window_are_ignored_and_empty_session_yields_none(tmp_pat
     path = _write(tmp_path, [_assistant("2025-06-01T00:00:00Z", "old", 1, 1, 1, 1)])
 
     assert scan_claude_transcript(path, since=SINCE) == (None, [])
+
+
+def test_repo_comes_from_the_resolver_with_its_method(tmp_path):
+    calls = []
+
+    def fake_resolve(cwd):
+        calls.append(cwd)
+        return "spacemate_chat_system", "ancestor"
+
+    session, segments = scan_claude_transcript(_transcript(tmp_path), since=SINCE, resolve=fake_resolve)
+
+    assert calls == ["C:\sachinynaik\spacemate_chat_system"]
+    assert (session["repo"], session["repo_resolved_by"], session["cwd_leaf"]) == (
+        "spacemate_chat_system", "ancestor", "spacemate_chat_system",
+    )
+    assert all(s["repo"] == "spacemate_chat_system" for s in segments)
+
+
+def test_unresolved_repo_is_empty_not_the_folder_name(tmp_path):
+    session, _ = scan_claude_transcript(
+        _transcript(tmp_path), since=SINCE, resolve=lambda cwd: (None, "unknown"),
+    )
+
+    assert (session["repo"], session["repo_resolved_by"]) == (None, "unknown")

@@ -45,7 +45,7 @@ def _stores(tmp_path: Path) -> tuple[Path, Path]:
 def test_thread_rows_count_turns_items_and_compactions(tmp_path):
     state, history = _stores(tmp_path)
 
-    rows = scan_codex(state, history, since_epoch=SINCE_EPOCH)
+    rows = scan_codex(state, history, since_epoch=SINCE_EPOCH, resolve=lambda cwd: ("spacemate_chat_system", "git"))
     threads = {r["thread_id"]: r for r in rows if r["kind"] == "codex_thread"}
 
     assert set(threads) == {"t1", "t2"}
@@ -78,3 +78,12 @@ def test_missing_history_store_is_a_gap_and_text_never_leaks(tmp_path):
     assert any(r["kind"] == "gap" and r["missing"] == "thread_history" for r in rows)
     blob = json.dumps(rows)
     assert "PLANTED_TITLE" not in blob and "PLANTED_CODEX_PROMPT" not in blob
+
+
+def test_codex_repo_comes_from_the_resolver(tmp_path):
+    state, history = _stores(tmp_path)
+
+    rows = scan_codex(state, history, since_epoch=SINCE_EPOCH, resolve=lambda cwd: ("mapped", "git"))
+    thread = next(r for r in rows if r.get("thread_id") == "t1")
+
+    assert (thread["repo"], thread["repo_resolved_by"]) == ("mapped", "git")

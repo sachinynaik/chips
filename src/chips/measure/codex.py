@@ -9,18 +9,15 @@ from __future__ import annotations
 
 import sqlite3
 from collections import Counter, defaultdict
-from pathlib import Path, PureWindowsPath
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
+
+from chips.measure.repo import cwd_leaf, resolve_repo
 
 
 def _connect_ro(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
-
-
-def _repo_name(cwd: object) -> str | None:
-    if not isinstance(cwd, str) or not cwd:
-        return None
-    return PureWindowsPath(cwd.replace("\\\\?\\", "")).name or None
 
 
 def _gap(scope_id: str, missing: str, reason: str) -> dict[str, Any]:
@@ -28,7 +25,10 @@ def _gap(scope_id: str, missing: str, reason: str) -> dict[str, Any]:
             "missing": missing, "reason": reason}
 
 
-def scan_codex(state_db: Path, history_db: Path, *, since_epoch: int) -> list[dict[str, Any]]:
+def scan_codex(
+    state_db: Path, history_db: Path, *, since_epoch: int,
+    resolve: Callable[[str | None], tuple[str | None, str]] = resolve_repo,
+) -> list[dict[str, Any]]:
     if not state_db.exists():
         return [_gap("all", "thread_state", "state_5.sqlite is absent")]
     con = _connect_ro(state_db)
@@ -69,11 +69,14 @@ def scan_codex(state_db: Path, history_db: Path, *, since_epoch: int) -> list[di
 
     for thread_id, cwd, model, created, updated, tokens_used in threads:
         by_type = items.get(thread_id, Counter())
+        repo, resolved_by = resolve(cwd or None)
         rows.append({
             "kind": "codex_thread",
             "agent": "codex",
             "thread_id": thread_id,
-            "repo": _repo_name(cwd),
+            "repo": repo,
+            "repo_resolved_by": resolved_by,
+            "cwd_leaf": cwd_leaf(cwd),
             "model": model,
             "created_epoch": created,
             "updated_epoch": updated,
