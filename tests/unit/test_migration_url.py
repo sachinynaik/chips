@@ -6,17 +6,34 @@ from pathlib import Path
 from chips.ops.migration_url import resolve_migration_url
 
 
-def test_resolve_migration_url_prefers_non_empty_environment_override() -> None:
+PLACEHOLDER = "driver://user:pass@localhost/dbname"  # alembic.ini default
+
+
+def test_explicit_configured_url_beats_ambient_operational_url() -> None:
+    """H3: a caller-named database must never be swapped for CHIPS_DB_URL."""
     assert resolve_migration_url(
-        "postgresql://configured", {"CHIPS_DB_URL": "postgresql://override"}
-    ) == "postgresql+psycopg://override"
+        "postgresql://configured", {"CHIPS_DB_URL": "postgresql://ambient"}
+    ) == "postgresql+psycopg://configured"
 
 
-def test_resolve_migration_url_prefers_test_alembic_override() -> None:
+def test_explicit_configured_url_beats_ambient_test_override() -> None:
     assert resolve_migration_url(
         "postgresql://configured",
         {"CHIPS_TEST_ALEMBIC_DB_URL": "postgresql://test-override"},
-    ) == "postgresql+psycopg://test-override"
+    ) == "postgresql+psycopg://configured"
+
+
+def test_placeholder_uses_test_override_before_operational_url() -> None:
+    assert resolve_migration_url(
+        PLACEHOLDER,
+        {"CHIPS_TEST_ALEMBIC_DB_URL": "postgresql://test", "CHIPS_DB_URL": "postgresql://ops"},
+    ) == "postgresql+psycopg://test"
+
+
+def test_placeholder_uses_operational_url() -> None:
+    assert resolve_migration_url(
+        PLACEHOLDER, {"CHIPS_DB_URL": "postgresql://ops"}
+    ) == "postgresql+psycopg://ops"
 
 
 def test_resolve_migration_url_returns_configured_value_without_override() -> None:
@@ -24,18 +41,9 @@ def test_resolve_migration_url_returns_configured_value_without_override() -> No
     assert resolve_migration_url(configured, {}) == "postgresql+psycopg://configured"
 
 
-def test_resolve_migration_url_falls_back_for_empty_override() -> None:
-    configured = "postgresql://configured"
-    assert resolve_migration_url(configured, {"CHIPS_DB_URL": ""}) == "postgresql+psycopg://configured"
-
-
-def test_resolve_migration_url_ignores_non_url_environment_override() -> None:
-    configured = "postgresql://configured"
-
-    assert resolve_migration_url(
-        configured,
-        {"CHIPS_DB_URL": "?connect_timeout=5"},
-    ) == "postgresql+psycopg://configured"
+def test_placeholder_ignores_empty_and_non_url_environment_values() -> None:
+    assert resolve_migration_url(PLACEHOLDER, {"CHIPS_DB_URL": ""}) == PLACEHOLDER
+    assert resolve_migration_url(PLACEHOLDER, {"CHIPS_DB_URL": "?connect_timeout=5"}) == PLACEHOLDER
 
 
 def test_resolve_migration_url_uses_supplied_environment_over_process_state(
@@ -43,7 +51,7 @@ def test_resolve_migration_url_uses_supplied_environment_over_process_state(
 ) -> None:
     monkeypatch.setenv("CHIPS_DB_URL", "postgresql://ambient")
     assert resolve_migration_url(
-        "postgresql://configured", {"CHIPS_DB_URL": "postgresql://explicit"}
+        PLACEHOLDER, {"CHIPS_DB_URL": "postgresql://explicit"}
     ) == "postgresql+psycopg://explicit"
 
 
