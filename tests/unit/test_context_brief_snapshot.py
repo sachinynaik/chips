@@ -202,3 +202,47 @@ def test_context_brief_snapshot_rejects_malformed_payload(
 
     with pytest.raises(ValueError, match=message):
         context_brief_from_snapshot(payload)
+
+
+# ── F1: caller-pinned files without a clean revision must still round-trip ──
+
+def test_context_brief_snapshot_round_trips_explicit_file_selection_without_revision():
+    from dataclasses import replace
+
+    from chips.compiler.file_selection import explicit_file_selection
+
+    brief = replace(_brief(), file_selection=explicit_file_selection(["src/x.py"], repository_id=None))
+    restored = context_brief_from_snapshot(context_brief_to_snapshot(brief))
+
+    assert restored.file_selection == brief.file_selection
+    assert restored.file_selection.items[0].source_commit_ids == ()
+
+
+def test_inferred_selection_still_requires_source_commit_ids():
+    from dataclasses import replace
+
+    brief = replace(
+        _brief(),
+        file_selection=FileSelection(
+            origin=FileSelectionOrigin.INFERRED,
+            repository_id=UUID("81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa"),
+            candidate_limit=5,
+            items=(SelectedFile(path="src/x.py", source_commit_ids=("abc",)),),
+        ),
+    )
+    snapshot = context_brief_to_snapshot(brief)
+    snapshot["file_selection"]["items"][0]["source_commit_ids"] = []
+    with pytest.raises(ValueError, match="nonblank source_commit_ids"):
+        context_brief_from_snapshot(snapshot)
+
+
+def test_explicit_selection_rejects_blank_source_commit_ids():
+    from dataclasses import replace
+
+    from chips.compiler.file_selection import explicit_file_selection
+
+    brief = replace(_brief(), file_selection=explicit_file_selection(["src/x.py"], repository_id=None))
+    snapshot = context_brief_to_snapshot(brief)
+    snapshot["file_selection"]["items"][0]["source_commit_ids"] = [" "]
+    with pytest.raises(ValueError, match="nonblank source_commit_ids"):
+        context_brief_from_snapshot(snapshot)

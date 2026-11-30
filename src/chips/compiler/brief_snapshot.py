@@ -196,7 +196,12 @@ def _file_selection_from_snapshot(value: Any) -> FileSelection:
         sources = _decode_string_list(
             item.get("source_commit_ids"), f"file_selection.items[{index}].source_commit_ids"
         )
-        if not sources or any(not source.strip() for source in sources):
+        # F1: inferred items are always source-linked; caller-pinned (explicit)
+        # items carry a revision only when their files were clean at HEAD.
+        if (
+            (origin is FileSelectionOrigin.INFERRED and not sources)
+            or any(not source.strip() for source in sources)
+        ):
             raise ValueError(
                 f"file_selection.items[{index}] must have nonblank source_commit_ids"
             )
