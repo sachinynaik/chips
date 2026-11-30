@@ -48,6 +48,18 @@ def current_clean_revision(repo_root: Path, paths: list[str]) -> str | None:
     return revision
 
 
+def source_lines(text: str) -> list[str]:
+    """Split on newline only, as tree-sitter numbers lines (A4).
+
+    ``str.splitlines`` also breaks on form feed, U+2028 and other separators,
+    which shifts every later line number against the parser's spans.
+    """
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def _git_blob(repo_root: Path, revision: str, path: str) -> str | None:
     if not _REVISION.fullmatch(revision) or not is_admissible_repository_path(path):
         return None
@@ -87,7 +99,7 @@ def _proves_exact_span(item: EvidenceItem, repo_root: Path) -> bool:
         blob = _git_blob(repo_root, revision, path)
         if blob is None:
             continue
-        lines = blob.splitlines()
+        lines = source_lines(blob)
         if end <= len(lines) and "\n".join(lines[start - 1:end]) == quote:
             return True
     return False
@@ -116,8 +128,8 @@ def agent_projection_source_proof_issues(projection: dict, repo_root: Path) -> l
                 and ref.get("quote_sha256") == hashlib.sha256(text.encode("utf-8")).hexdigest()
                 and (
                     (blob := _git_blob(repo_root, ref["revision"], ref["path"])) is not None
-                    and ref["end_line"] <= len(blob.splitlines())
-                    and "\n".join(blob.splitlines()[ref["start_line"] - 1:ref["end_line"]]) == text
+                    and ref["end_line"] <= len(source_lines(blob))
+                    and "\n".join(source_lines(blob)[ref["start_line"] - 1:ref["end_line"]]) == text
                 )
                 for ref in refs
             ):

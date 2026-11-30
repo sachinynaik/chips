@@ -15,6 +15,7 @@ from typing import Any
 
 from chips.compiler.file_selection import FileSelection
 from chips.compiler.models import ContextBrief, EvidenceItem, SourceStatus
+from chips.compiler.source_proof import source_lines
 
 
 AGENT_BRIEF_PROJECTION_SCHEMA_VERSION = 2
@@ -65,7 +66,7 @@ def _focused_git_span(item: EvidenceItem, task: str) -> tuple[str, dict[str, Any
         or len(item.text) <= 1200
     ):
         return item.text, None
-    lines = item.text.splitlines()
+    lines = source_lines(item.text)
     task_terms = _terms(task) - {"from", "with", "when", "that", "this", "only", "into"}
     candidates: list[tuple[int, int, int]] = []
     absence_branches: list[tuple[int, int, int]] = []
