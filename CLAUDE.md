@@ -43,7 +43,14 @@ Uses Python 3.13 + `uv`.
 - `uv run pytest tests/path/test_file.py::test_name` — a single test.
 - `uv run coverage run -m pytest && uv run coverage report` — coverage; **fails under 90%**.
 - `uv run alembic upgrade head` — apply migrations (`migrations/versions/`).
-- `uv run python -m chips.mcp.bus` — start the MCP server (the one runnable entry point).
+- `uv run python -m chips.mcp.bus` — start the MCP server (SSE transport).
+- Operator entry points: `uv run python -m chips.ops.{harvest,migrate,reembed_memories}`;
+  forward-evaluation CLIs `chips.evaluation.forward_{file_signals,requirement_coverage,verifier_durability}_cli`.
+
+pytest enforces a **60 s per-test timeout** (`pyproject.toml`). Type checking is pyrefly
+(`pyrefly.toml`, scoped to `src/`; optional enrichment deps are import-ignored) — not run in CI.
+On this machine, Windows-side pytest cannot reach the WSL Docker DB; use the `/chips-test` skill
+to run DB-backed tests.
 
 CI lives in `.github/workflows/ci.yml` and runs locally first (pre-push `act`/`actgpu` hook)
 then on the self-hosted GPU runner. Commit/push with plain `git` — the local hooks are the gate.
@@ -94,6 +101,14 @@ Data flows **harvester → storage → compiler → MCP**, all over Postgres/pgv
   visualize, CHIPS computes). Grafana is the standing surface. `CHIPS_REQUIRE_OTEL=1` makes span
   drift a CI failure.
 
+- **`src/chips/verifier/`** — the Phase-3 verifier: executes/observes outcomes (tests, pyrefly,
+  static findings, traces) and records durability + adverse events and shadow-gate metrics. It runs
+  in **shadow** — reward consumption is still owner-gated (see the execution ledger).
+- **`src/chips/evaluation/`** — the forward-evaluation harness: A/B arms (CHIPS brief vs baseline)
+  run through an agent runner (`codex_exec_runner`), with mutations, relevance scoring and trace audit.
+- **`src/chips/ops/`** (operator CLIs: harvest, migrate, re-embed, shadow-gate review) and
+  **`src/chips/analytics/`** (DuckDB export).
+
 Tests mirror `src/` under `tests/` (`tests/compiler`, `tests/harvester`, `tests/mcp`,
 `tests/memory`, `tests/unit`, `tests/db`). Migrations are `migrations/versions/NNN_*.py`.
 
@@ -116,3 +131,7 @@ Tests mirror `src/` under `tests/` (`tests/compiler`, `tests/harvester`, `tests/
   code before Track 2 P0 exists, and don't rename partial/aspirational work as shipped. Keep the
   Postgres substrate swap-clean — the Oxigraph migration is trigger-gated (after the first
   end-to-end vertical), not scheduled; do not start it.
+
+`AGENTS.md` holds the shared agent guidelines (style, commit/PR format) and the **CodeGraph
+boundary**: `.codegraph-win/` is an optional Windows-only static index that supplements G2S2 —
+never run `codegraph install`, never commit it, never treat it as proof of runtime behavior.
