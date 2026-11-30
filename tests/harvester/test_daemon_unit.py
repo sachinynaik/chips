@@ -409,3 +409,40 @@ def test_controller_owned_replay_does_not_terminalize_status_before_checkpoint()
 
     status_repo.mark_succeeded.assert_not_called()
     heartbeat_repo.heartbeat.assert_called_once_with(run_id)
+
+
+def test_controller_owned_replay_failure_leaves_the_lease_for_the_controller():
+    """H1: a replay the controller owns must not be marked failed by the daemon.
+
+    The controller blocks the lease for manual resume; marking it failed first
+    makes that block miss and lets recover() auto-replay again.
+    """
+    status_repo = MagicMock()
+    run_id = UUID("abababab-abab-abab-abab-abababababab")
+    daemon = _daemon(status_repository=status_repo, heartbeat_status_repository=MagicMock())
+
+    with patch("chips.harvester.daemon.GitReader") as mock_reader:
+        mock_reader.return_value.commits_between.side_effect = ValueError("bad revision")
+        with pytest.raises(ValueError, match="bad revision"):
+            daemon.replay_range(
+                start_exclusive_sha="base-sha", end_inclusive_sha="target-sha",
+                limit=25, run_id=run_id, finalize_status=False,
+            )
+
+    status_repo.mark_failed.assert_not_called()
+
+
+def test_operator_replay_failure_still_marks_the_run_failed():
+    status_repo = MagicMock()
+    run_id = UUID("acacacac-acac-acac-acac-acacacacacac")
+    daemon = _daemon(status_repository=status_repo, heartbeat_status_repository=MagicMock())
+
+    with patch("chips.harvester.daemon.GitReader") as mock_reader:
+        mock_reader.return_value.commits_between.side_effect = ValueError("bad revision")
+        with pytest.raises(ValueError):
+            daemon.replay_range(
+                start_exclusive_sha="base-sha", end_inclusive_sha="target-sha",
+                limit=25, run_id=run_id,
+            )
+
+    status_repo.mark_failed.assert_called_once()

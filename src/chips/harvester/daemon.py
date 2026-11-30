@@ -113,7 +113,12 @@ class HarvesterDaemon:
                 finalize_status=finalize_status,
             )
         except Exception as exc:
-            self._mark_run_failed(exc, run_id)
+            if finalize_status:
+                self._mark_run_failed(exc, run_id)
+            else:
+                # H1: the recovery controller owns this lease and blocks it for
+                # manual resume; marking it failed here would make that miss.
+                self._conn.rollback()
             raise
 
     def run(self) -> None:
