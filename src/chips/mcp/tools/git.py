@@ -6,9 +6,10 @@ from psycopg import sql
 def get_recent_commits(
     conn: psycopg.Connection, limit: int = 10, tenant_id: str | None = None
 ) -> list[dict]:
-    # V6: tenant_id=None applies no filter (known limitation L1). A tenant
-    # filters the commits only: cortex_cochange_pairs is a global derived table
-    # whose tenant_id the harvester never writes, so filtering it returns none.
+    # V6: tenant_id=None applies no filter (known limitation L1). A tenant gets
+    # its own commits and NO co-change pairs: cortex_cochange_pairs is a global
+    # derived table (no tenant written), so any read of it by path would show
+    # other tenants' co-change counts. Empty until pairs are tenant-scoped.
     tenant_clause = sql.SQL("WHERE tenant_id = %s ") if tenant_id is not None else sql.SQL("")
     tenant_params: tuple = (tenant_id,) if tenant_id is not None else ()
     commits = conn.execute(
@@ -25,7 +26,7 @@ def get_recent_commits(
 
     result = []
     for sha, author, committed_at, message, files_changed in commits:
-        pairs = conn.execute(
+        pairs = [] if tenant_id is not None else conn.execute(
             """
             SELECT file_a, file_b, frequency
             FROM cortex_cochange_pairs

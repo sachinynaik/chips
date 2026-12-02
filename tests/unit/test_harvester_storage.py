@@ -651,3 +651,13 @@ def test_rebuild_derived_from_truth_rolls_back_all_projection_changes_on_failure
     assert store.cleared_derived == 1
     assert store.commit_count == 0
     assert store.rollback_count == 1
+
+
+def test_fold_rejects_a_commit_time_without_an_offset():
+    # Review round 2: a naive time cannot be placed on truth's timeline (and
+    # compared with an aware one it raises TypeError). GitReader reads git %aI, which always carries one.
+    naive = _dated("n1", ["src/a.py", "src/b.py"], "2026-05-12T12:00:00")
+    aware = _dated("n2", ["src/a.py", "src/b.py"], "2026-05-12T13:00:00+00:00")
+
+    with pytest.raises(ValueError, match="no UTC offset"):
+        GitIngestion(_FakeStore()).ingest_commits([aware, naive])

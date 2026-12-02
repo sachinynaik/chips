@@ -15,6 +15,11 @@ def _truth_order(commit: CommitRecord) -> tuple[datetime, str]:
     committed_at = commit.committed_at
     if isinstance(committed_at, str):
         committed_at = datetime.fromisoformat(committed_at)
+    if committed_at.tzinfo is None or committed_at.utcoffset() is None:
+        raise ValueError(
+            f"commit {commit.sha} has a committed_at with no UTC offset; "
+            "GitReader reads git %aI, which always carries one, so the record is malformed"
+        )
     return committed_at, commit.sha
 
 
