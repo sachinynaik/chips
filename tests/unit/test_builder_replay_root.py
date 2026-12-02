@@ -24,7 +24,11 @@ def test_retrieve_passes_replay_root_to_structural_retrieval(tmp_path):
         patch("chips.compiler.builder.retrieve_diffs", return_value=[]),
         patch(
             "chips.compiler.builder.retrieve_structural",
-            return_value=[{"text": "def get_harvester_health():"}],
+            # Real structural items carry their defined name in item_id (F4).
+            return_value=[{
+                "item_id": "struct:src/chips/mcp/tools/health.py:get_harvester_health",
+                "text": "def get_harvester_health():",
+            }],
         ) as structural,
     ):
         learning_service.return_value.load_adjustments.return_value = {}
@@ -315,7 +319,11 @@ def test_triggered_governor_augments_structural_retrieval_with_task_anchor_files
         patch("chips.compiler.builder.retrieve_diffs") as diffs,
         patch(
             "chips.compiler.builder.retrieve_structural",
-            return_value=[{"text": "def get_harvester_health():"}],
+            # Real structural items carry their defined name in item_id (F4).
+            return_value=[{
+                "item_id": "struct:src/chips/mcp/tools/health.py:get_harvester_health",
+                "text": "def get_harvester_health():",
+            }],
         ) as structural,
     ):
         learning_service.return_value.load_adjustments.return_value = {}

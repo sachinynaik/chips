@@ -106,11 +106,18 @@ def _memory_source_identity(memory: dict) -> str:
 
 
 def _structural_items_cover(items: list[dict], anchors: list[str]) -> bool:
-    """Require every resolved task anchor in lossless structural evidence."""
-    return all(
-        any(anchor in str(item.get("text", "")) for item in items)
-        for anchor in anchors
-    )
+    """Require a structural item that defines each resolved task anchor.
+
+    F4: a substring of the rendered text is not coverage; ``get_user`` would be
+    "covered" by ``get_user_by_id`` or by a mere call site. The defined name is
+    the last segment of ``struct:<path>:<name>``.
+    """
+    defined = {
+        str(item.get("item_id", "")).rsplit(":", 1)[-1]
+        for item in items
+        if str(item.get("item_id", "")).startswith("struct:")
+    }
+    return all(anchor in defined for anchor in anchors)
 
 
 def _normalized_finding(kind: str, item: dict) -> dict:
