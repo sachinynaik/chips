@@ -75,6 +75,14 @@ def test_inferred_selection_rejects_unsafe_paths_without_claiming_none() -> None
         ("src/../secret", False),
         ("src\\unsafe.py", False),
         ("C:/secret", False),
+        # F7: PurePosixPath folds these away, so they used to pass. Admission
+        # validates the literal path and never normalizes it.
+        ("./src/auth.py", False),
+        ("src/./auth.py", False),
+        ("src//auth.py", False),
+        ("src/", False),
+        ("src/.hidden.py", True),
+        ("src/a..b.py", True),
     ],
 )
 def test_repository_path_admission_is_strict(path: str, expected: bool) -> None:

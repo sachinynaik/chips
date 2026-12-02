@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from pathlib import PurePosixPath
 from uuid import UUID
 
 
@@ -47,8 +46,9 @@ def is_admissible_repository_path(path: str) -> bool:
         return False
     if len(path) >= 2 and path[0].isalpha() and path[1] == ":":
         return False
-    parts = PurePosixPath(path).parts
-    return bool(parts) and path != "." and ".." not in parts and "." not in parts
+    # Split the literal string: PurePosixPath folds "./", "//" and a trailing
+    # "/" away, which would admit a path that is not the one Git recorded (F7).
+    return all(segment not in ("", ".", "..") for segment in path.split("/"))
 
 
 def explicit_file_selection(
