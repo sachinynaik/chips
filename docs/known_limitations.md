@@ -395,3 +395,48 @@ consumption, so it waits on the execution-ledger row for the Phase-3 verifier.
 excerpt is still an exact, Git-proved span; the risk is that it shows the wrong part of a function.
 **When it becomes a defect:** Any held-out evaluation. Heuristics tuned on the calibration tasks can
 favour those tasks. The held-out run must not start until A1 is replaced (2026-11-30 plan).
+
+## L18 — Verifier test commands run with the evaluator's environment, and a timeout kills one process
+
+**Location:** `src/chips/verifier/test_execution.py` (`execute_test_command`),
+`src/chips/evaluation/forward_verifier.py` (`_worktree_runner`)
+**Status:** ACCEPTED 2026-12-02 (review finding V12) — follow-up PR.
+**Behavior:** `execute_verification_plan` refuses to run test commands without an explicit runner,
+and the only runner in `src` (`_worktree_runner`) forbids a shell, fixes `cwd` to the candidate
+worktree, pins `PYTHONPATH` to its `src`, and strips the evaluator-only database keys. Everything else
+in the evaluator's environment (credentials, `HOME`, tool config) is inherited by the candidate's
+tests: the strip list is a denylist, not an allowlist. On timeout, `subprocess.run` kills only the
+direct child; a grandchild (an xdist worker, a server a test started) keeps running and can hold the
+output pipes open.
+**When it becomes a defect:** When a verifier runs tests from code CHIPS does not trust (an agent's
+patch in a held-out run) with real credentials in the evaluator's environment, or when a test
+command spawns long-lived children.
+**Follow-up:** Build the child environment from an allowlist, validated by one real forward-pilot
+run, and run test commands in their own process group with a tree kill on timeout (the Codex runner
+already does this; share it).
+
+## L19 — "Shadow gate" names predate the A0 vocabulary
+
+**Location:** `src/chips/verifier/shadow_gate_metrics.py`, `src/chips/verifier/shadow_gate_review_repository.py`,
+`src/chips/ops/measure_shadow_gate.py`, `src/chips/ops/record_shadow_gate_review.py`, migrations 032–033
+(`cortex_shadow_gate_reviews`)
+**Status:** ACCEPTED 2026-12-02 (review finding V13) — naming only.
+**Behavior:** These modules measure and record human review of the shadow verifier's advisory labels.
+Nothing in them gates anything. A0 reserves "the gate" for Signoff, which does not exist yet, so the
+names suggest an enforcement point that is not there.
+**When it becomes a defect:** When Signoff is built, or when a reader takes these names as evidence
+that a gate exists. Rename before then (for example `shadow_verifier_review`); the table rename needs
+its own migration.
+
+## L20 — Migration nits from the September range
+
+**Location:** `migrations/versions/017_add_harvester_status.py`, `035_add_raw_git_repository_scope.py`,
+`025_add_verification_lifecycle_events.py`, `026_add_constraint_supersession_audit.py`
+**Status:** ACCEPTED 2026-12-02 (review finding H10).
+**Behavior:** 017's docstring says `Revises: 016_add_brief_hypotheses` while `down_revision` is
+`"016"` (the code is right; the docstring is stale). 035 builds its index on `cortex_git_commits`
+without `CONCURRENTLY`, so it locks writes to the table while it builds. The append-only triggers in
+025 and 026 fire on `UPDATE OR DELETE` but not on `TRUNCATE`, so a `TRUNCATE` bypasses them.
+**When it becomes a defect:** 035 — applying it to a large, live `cortex_git_commits` while the harvester
+writes. The triggers — when the append-only tables are relied on as audit evidence against an operator
+with `TRUNCATE` rights. The docstring never affects behavior.
