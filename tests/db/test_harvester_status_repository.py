@@ -139,6 +139,46 @@ def test_harvester_status_repository_rejects_stale_run_owner_updates(conn):
     assert status.active_run_id == active_run_id
 
 
+def test_harvester_status_repository_refuses_a_second_start_while_a_run_owns_the_lease(conn):
+    import pytest
+
+    from chips.harvester.status_repository import HarvesterStatusRepository
+
+    _clear_status(conn)
+    repo = HarvesterStatusRepository(conn)
+
+    # running
+    active_run_id = repo.mark_started(poll_interval_seconds=60)
+    with pytest.raises(RuntimeError, match="already active or blocked"):
+        repo.mark_started(poll_interval_seconds=60)
+    conn.rollback()
+    status = repo.get()
+    assert status is not None
+    assert status.last_run_result == "running"
+    assert status.active_run_id == active_run_id
+
+    # replaying
+    assert repo.mark_failed("replay required", active_run_id, poll_interval_seconds=60)
+    replay_run_id = repo.mark_replaying(poll_interval_seconds=60)
+    with pytest.raises(RuntimeError, match="already active or blocked"):
+        repo.mark_started(poll_interval_seconds=60)
+    conn.rollback()
+    status = repo.get()
+    assert status is not None
+    assert status.last_run_result == "replaying"
+    assert status.active_run_id == replay_run_id
+
+    # blocked: only resume_blocked may restart it
+    assert repo.mark_blocked("manual repair required", replay_run_id, poll_interval_seconds=60)
+    with pytest.raises(RuntimeError, match="already active or blocked"):
+        repo.mark_started(poll_interval_seconds=60)
+    conn.rollback()
+    status = repo.get()
+    assert status is not None
+    assert status.last_run_result == "blocked"
+    assert status.active_run_id is None
+
+
 def test_harvester_status_repository_fences_only_an_expired_owned_lease(conn):
     from chips.harvester.status_repository import HarvesterStatusRepository
 
