@@ -92,7 +92,8 @@ class HarvesterTestContextStore(Protocol):
 
 @runtime_checkable
 class HarvesterStore(HarvesterReadStore, HarvesterTestContextStore, Protocol):
-    def append_git_commits(self, commits: list[CommitRecord]) -> None: ...
+    # Returns only the commits this call inserted (already-present SHAs are skipped).
+    def append_git_commits(self, commits: list[CommitRecord]) -> list[CommitRecord]: ...
 
     def truth_commits(self) -> list[CommitRecord]: ...
 
@@ -160,15 +161,17 @@ class PostgresHarvesterStore:
             self._repository_scope.tenant_id,
         )
 
-    def append_git_commits(self, commits: list[CommitRecord]) -> None:
+    def append_git_commits(self, commits: list[CommitRecord]) -> list[CommitRecord]:
+        inserted: list[CommitRecord] = []
         for commit in commits:
             if self._repository_scope is None:
-                self._conn.execute(
+                cursor = self._conn.execute(
                     """
                     INSERT INTO cortex_git_commits
                         (sha, author, committed_at, message, files_changed)
                     VALUES (%s, %s, %s::timestamptz, %s, %s)
                     ON CONFLICT (sha) DO NOTHING
+                    RETURNING sha
                     """,
                     (
                         commit.sha,
@@ -178,8 +181,13 @@ class PostgresHarvesterStore:
                         commit.files_changed,
                     ),
                 )
+                if cursor.fetchone() is not None:
+                    inserted.append(commit)
                 continue
 
+            # The no-op DO UPDATE returns the row for a same-scope duplicate, so
+            # the scope check still sees it. xmax = 0 holds only for a row this
+            # statement inserted; an updated (already present) row carries our xid.
             cursor = self._conn.execute(
                 """
                 INSERT INTO cortex_git_commits
@@ -188,7 +196,7 @@ class PostgresHarvesterStore:
                 ON CONFLICT (sha) DO UPDATE SET sha = EXCLUDED.sha
                 WHERE cortex_git_commits.repository_id = EXCLUDED.repository_id
                   AND cortex_git_commits.tenant_id IS NOT DISTINCT FROM EXCLUDED.tenant_id
-                RETURNING sha
+                RETURNING sha, (xmax = 0) AS inserted
                 """,
                 (
                     commit.sha,
@@ -200,10 +208,14 @@ class PostgresHarvesterStore:
                     commit.files_changed,
                 ),
             )
-            if cursor.fetchone() is None:
+            row = cursor.fetchone()
+            if row is None:
                 raise RepositoryScopeCollisionError(
                     "raw Git commit SHA belongs to a different repository scope"
                 )
+            if row[1] is True:
+                inserted.append(commit)
+        return inserted
 
     def truth_commits(self) -> list[CommitRecord]:
         predicate, params = self._raw_git_scope_predicate()

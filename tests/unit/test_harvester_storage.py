@@ -159,9 +159,13 @@ class _FakeStore:
     latest_cursor: IngestedCommitCursor | None = None
     commit_count: int = 0
     rollback_count: int = 0
+    existing_shas: set[str] = field(default_factory=set)
 
-    def append_git_commits(self, commits: list[CommitRecord]) -> None:
+    def append_git_commits(self, commits: list[CommitRecord]) -> list[CommitRecord]:
         self.appended_commits.append(commits)
+        inserted = [commit for commit in commits if commit.sha not in self.existing_shas]
+        self.existing_shas.update(commit.sha for commit in inserted)
+        return inserted
 
     def rebuild_defect_corpus(self, commits: list[CommitRecord]) -> None:
         self.rebuilt_defect_batches.append(commits)
@@ -343,6 +347,35 @@ def test_upsert_file_signals_memoizes_partner_frequencies_per_file_within_batch(
     assert counts["src/hot.py"] == 1, counts
     # every distinct file read at most once
     assert all(v == 1 for v in counts.values()), counts
+
+
+def test_reingesting_a_known_commit_does_not_fold_its_signals_again():
+    # H6: replay_range re-reads commits that are already in cortex_git_commits.
+    # Truth ignores them (ON CONFLICT), but cochange frequency and churn are
+    # running sums, so folding the same commit twice double-counts it. Only
+    # commits the truth write actually inserted may feed the derived sums.
+    store = _FakeStore(existing_shas={"old"})
+    ingestion = GitIngestion(store)
+    known = _commit("old", ["src/a.py", "src/b.py"])
+    fresh = _commit("new", ["src/c.py", "src/d.py"])
+
+    ingestion.ingest_commits([known, fresh])
+
+    merged_files = {path for batch in store.merged_pairs for pair in batch for path in pair[:2]}
+    assert merged_files == {"src/c.py", "src/d.py"}
+    assert {s["file_path"] for s in store.upserted_signals} == {"src/c.py", "src/d.py"}
+    assert {s["basis_sha"] for s in store.snapshots} == {"new"}
+
+
+def test_reingesting_only_known_commits_writes_no_derived_sums():
+    store = _FakeStore(existing_shas={"old"})
+    ingestion = GitIngestion(store)
+
+    ingestion.ingest_commits([_commit("old", ["src/a.py", "src/b.py"])])
+
+    assert [pair for batch in store.merged_pairs for pair in batch] == []
+    assert store.upserted_signals == []
+    assert store.snapshots == []
 
 
 def test_upsert_file_signals_still_snapshots_every_commit_for_a_repeated_file():

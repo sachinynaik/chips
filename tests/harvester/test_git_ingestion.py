@@ -115,6 +115,53 @@ def test_ingest_increments_cochange_frequency(conn):
     assert rows[0][0] == 2
 
 
+def _derived_sums(conn, file_a: str, file_b: str) -> tuple:
+    frequency = conn.execute(
+        "SELECT frequency FROM cortex_cochange_pairs "
+        "WHERE (file_a = %s AND file_b = %s) OR (file_a = %s AND file_b = %s)",
+        (file_a, file_b, file_b, file_a),
+    ).fetchone()
+    churn = conn.execute(
+        "SELECT churn_score FROM cortex_file_signals WHERE file_path = %s",
+        (file_a,),
+    ).fetchone()
+    snapshots = conn.execute(
+        "SELECT count(*) FROM cortex_file_signal_snapshots WHERE file_path = %s",
+        (file_a,),
+    ).fetchone()
+    return frequency[0], churn[0], snapshots[0]
+
+
+def test_reingesting_a_known_commit_does_not_double_count_derived_sums(conn):
+    """H6: replay re-reads commits already in truth; the sums must not grow."""
+    ingestion = GitIngestion(conn)
+    commit = _make_commit("h6-unscoped", ["src/h6_a.py", "src/h6_b.py"])
+
+    ingestion.ingest_commits([commit])
+    first = _derived_sums(conn, "src/h6_a.py", "src/h6_b.py")
+    ingestion.ingest_commits([commit])
+
+    assert first[0] == 1
+    assert _derived_sums(conn, "src/h6_a.py", "src/h6_b.py") == first
+
+
+def test_scoped_reingest_of_a_known_commit_does_not_double_count_derived_sums(conn):
+    """H6 on the scoped path, where the no-op DO UPDATE still returns the row."""
+    scope = RepositoryScope.from_values(
+        repository_id="6c0f7d8e-3b8b-4f0e-9a51-2d7f0f6a6b16",
+        tenant_id="45ef1f5d-69c1-4c17-b64a-1172c15b0851",
+    )
+    ingestion = GitIngestion(PostgresHarvesterStore(conn, repository_scope=scope))
+    commit = _make_commit("h6-scoped", ["src/h6_c.py", "src/h6_d.py"])
+
+    ingestion.ingest_commits([commit])
+    first = _derived_sums(conn, "src/h6_c.py", "src/h6_d.py")
+    ingestion.ingest_commits([commit])
+
+    assert first[0] == 1
+    assert _derived_sums(conn, "src/h6_c.py", "src/h6_d.py") == first
+
+
 def test_ingest_updates_file_signals(conn):
     ingestion = GitIngestion(conn)
     c1 = _make_commit("abc006", ["src/hot.py", "src/cold.py"])

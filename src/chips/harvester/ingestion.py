@@ -17,10 +17,16 @@ class GitIngestion:
     def ingest_commits(self, commits: list[CommitRecord]) -> None:
         if not commits:
             return
-        self._upsert_commits(commits)
+        inserted = self._upsert_commits(commits)
+        # The defect corpus is a keyed upsert rebuilt from truth, so it is safe
+        # for every commit in the batch.
         self._upsert_defect_corpus(commits)
-        self._upsert_cochange_pairs(commits)
-        self._upsert_file_signals(commits)
+        # H6: cochange frequency and churn are running sums. A commit already in
+        # truth (replay_range re-reads one) was folded in when it was first
+        # inserted, in the same transaction, so folding it again double-counts.
+        if inserted:
+            self._upsert_cochange_pairs(inserted)
+            self._upsert_file_signals(inserted)
 
     def rebuild_derived_from_truth(self) -> None:
         commits = self._store.truth_commits()
@@ -38,8 +44,8 @@ class GitIngestion:
         else:
             self._store.commit()
 
-    def _upsert_commits(self, commits: list[CommitRecord]) -> None:
-        self._store.append_git_commits(commits)
+    def _upsert_commits(self, commits: list[CommitRecord]) -> list[CommitRecord]:
+        return self._store.append_git_commits(commits)
 
     def _upsert_cochange_pairs(self, commits: list[CommitRecord]) -> None:
         reader = GitReader.__new__(GitReader)
