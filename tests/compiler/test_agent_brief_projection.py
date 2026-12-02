@@ -233,6 +233,18 @@ def test_projection_requires_lossless_bundle_when_soft_context_exists():
         context_brief_to_agent_projection(brief)
 
 
+def test_projection_rejects_a_bundle_belonging_to_another_brief():
+    # F9: the identity check had no test; deleting it left the suite green.
+    from dataclasses import replace
+
+    brief = _brief()
+    assert brief.evidence_bundle is not None
+    brief.evidence_bundle = replace(brief.evidence_bundle, bundle_id=uuid4())
+
+    with pytest.raises(ValueError, match="must match the brief identity"):
+        context_brief_to_agent_projection(brief)
+
+
 @pytest.mark.parametrize("evidence_limit", [0, -1])
 def test_projection_rejects_non_positive_evidence_limit(evidence_limit: int):
     with pytest.raises(ValueError, match="evidence_limit"):
