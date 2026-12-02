@@ -47,7 +47,8 @@ def test_brief_context_reads_only_the_decisions_tenant() -> None:
     assert Verifier(_Conn())._brief_context(entry) is None  # type: ignore[arg-type]
 
     query, params = calls[0]
-    assert "tenant_id IS NOT DISTINCT FROM %s" in str(query)
+    # cortex_briefs.tenant_id is uuid; decision tenants may be any text (full run on fa068d6).
+    assert "tenant_id::text IS NOT DISTINCT FROM %s" in str(query)
     assert params == (str(entry.brief_id), "tenant-a")
 
 
