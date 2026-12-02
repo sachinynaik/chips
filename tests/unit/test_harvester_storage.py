@@ -201,6 +201,10 @@ class _FakeStore:
 
     def merge_cochange_pairs(self, pairs: list[tuple[str, str, int]]) -> None:
         self.merged_pairs.append(pairs)
+        for file_a, file_b, frequency in pairs:
+            for left, right in ((file_a, file_b), (file_b, file_a)):
+                partners = self.partner_freqs.setdefault(left, {})
+                partners[right] = partners.get(right, 0.0) + frequency
 
     def partner_frequencies(self, file_path: str) -> dict[str, float]:
         self.partner_freq_calls.append(file_path)
@@ -319,7 +323,7 @@ def test_git_ingestion_uses_store_boundary_for_truth_and_derived_writes():
 
     original = GitIngestion._compute_stored_cochange_entropy
     try:
-        GitIngestion._compute_stored_cochange_entropy = lambda self, file_path, generated_kind=None: 0.0
+        GitIngestion._compute_stored_cochange_entropy = lambda self, file_path, generated_kind, partner_frequencies: 0.0
         from chips.harvester.ingestion import GitReader
 
         original_compute = GitReader._compute_file_signals
@@ -373,6 +377,49 @@ def test_upsert_file_signals_memoizes_partner_frequencies_per_file_within_batch(
     assert counts["src/hot.py"] == 1, counts
     # every distinct file read at most once
     assert all(v == 1 for v in counts.values()), counts
+
+
+def _focal_history() -> list[CommitRecord]:
+    return [
+        _commit("e101", ["src/focal.py", "src/first_partner.py"]),
+        _commit("e101b", ["src/focal.py", "src/first_partner.py"]),
+        _commit("e102", ["src/focal.py", "src/second_partner.py"]),
+        _commit("e102b", ["src/focal.py", "src/second_partner.py"]),
+    ]
+
+
+def _focal_entropy_by_sha(store: _FakeStore) -> dict[str, float]:
+    return {
+        s["basis_sha"]: s["cochange_entropy"]
+        for s in store.snapshots
+        if s["file_path"] == "src/focal.py"
+    }
+
+
+def test_snapshot_entropy_is_as_of_its_own_commit_not_the_end_of_its_batch():
+    # H7: a snapshot at basis_sha must not see co-changes made after that commit.
+    # Pairs reach the support threshold (2) only at e101b and e102b.
+    store = _FakeStore()
+
+    GitIngestion(store).ingest_commits(_focal_history())
+
+    assert _focal_entropy_by_sha(store) == {"e101": 0.0, "e101b": 0.0, "e102": 0.0, "e102b": 1.0}
+    assert [s["cochange_entropy"] for s in store.upserted_signals if s["file_path"] == "src/focal.py"][-1] == 1.0
+
+
+def test_derived_signals_do_not_depend_on_batch_boundaries():
+    # H7: truth stores commits, not batches, so a rebuild (one batch) must
+    # reproduce what incremental batches wrote.
+    one_batch = _FakeStore()
+    GitIngestion(one_batch).ingest_commits(_focal_history())
+    two_batches = _FakeStore()
+    history = _focal_history()
+    GitIngestion(two_batches).ingest_commits(history[:2])
+    GitIngestion(two_batches).ingest_commits(history[2:])
+
+    assert two_batches.snapshots == one_batch.snapshots
+    assert two_batches.upserted_signals == one_batch.upserted_signals
+    assert two_batches.partner_freqs == one_batch.partner_freqs
 
 
 def test_reingesting_a_known_commit_does_not_fold_its_signals_again():
@@ -515,7 +562,7 @@ def test_rebuild_derived_from_truth_replays_the_complete_truth_batch():
 
     original = GitIngestion._compute_stored_cochange_entropy
     try:
-        GitIngestion._compute_stored_cochange_entropy = lambda self, file_path, generated_kind=None: 0.0
+        GitIngestion._compute_stored_cochange_entropy = lambda self, file_path, generated_kind, partner_frequencies: 0.0
         from chips.harvester.ingestion import GitReader
 
         original_compute = GitReader._compute_file_signals

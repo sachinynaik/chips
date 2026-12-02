@@ -476,8 +476,8 @@ def test_all_derived_tables_are_rebuildable_from_git_commits(conn):
     assert rebuilt_snapshots == original_snapshots
 
 
-def test_rebuild_preserves_batch_cochange_entropy_for_historical_snapshots(conn):
-    """Rebuild must retain the batch semantics used when snapshots were written."""
+def test_rebuild_reproduces_as_of_commit_entropy_across_batch_boundaries(conn):
+    """Rebuild from truth matches incremental batches: snapshots are as of their commit."""
     ingestion = GitIngestion(conn)
     commits = [
         CommitRecord(
@@ -510,24 +510,36 @@ def test_rebuild_preserves_batch_cochange_entropy_for_historical_snapshots(conn)
         ),
     ]
 
-    ingestion.ingest_commits(commits)
-    original_entropy = conn.execute(
-        """
-        SELECT cochange_entropy
+    # Two incremental batches; truth does not record where they split.
+    ingestion.ingest_commits(commits[:2])
+    ingestion.ingest_commits(commits[2:])
+    snapshot_query = """
+        SELECT basis_sha, file_path, churn_score, cochange_entropy, fragility
         FROM cortex_file_signal_snapshots
-        WHERE basis_sha = 'entropy101' AND file_path = 'src/focal.py'
-        """
-    ).fetchone()[0]
+        WHERE basis_sha LIKE 'entropy10%%'
+        ORDER BY basis_sha, file_path
+    """
+    signal_query = """
+        SELECT file_path, churn_score, cochange_entropy
+        FROM cortex_file_signals
+        WHERE file_path IN ('src/focal.py', 'src/first_partner.py', 'src/second_partner.py')
+        ORDER BY file_path
+    """
+    incremental_snapshots = conn.execute(snapshot_query).fetchall()
+    incremental_signals = conn.execute(signal_query).fetchall()
+    focal_entropy = {
+        row[0]: row[3] for row in incremental_snapshots if row[1] == "src/focal.py"
+    }
 
     GitIngestion(PostgresHarvesterStore(conn)).rebuild_derived_from_truth()
 
-    rebuilt_entropy = conn.execute(
-        """
-        SELECT cochange_entropy
-        FROM cortex_file_signal_snapshots
-        WHERE basis_sha = 'entropy101' AND file_path = 'src/focal.py'
-        """
-    ).fetchone()[0]
-
-    assert original_entropy > 0.0
-    assert rebuilt_entropy == original_entropy
+    # H7: each snapshot is as of its own commit (pairs reach support 2 only at
+    # the "b" commits), so one rebuild batch reproduces the two batches exactly.
+    assert focal_entropy == {
+        "entropy101": 0.0,
+        "entropy101b": 0.0,
+        "entropy102": 0.0,
+        "entropy102b": 1.0,
+    }
+    assert conn.execute(snapshot_query).fetchall() == incremental_snapshots
+    assert conn.execute(signal_query).fetchall() == incremental_signals
