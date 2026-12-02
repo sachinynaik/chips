@@ -103,6 +103,48 @@ src/parking/tests/test_models.py
 """
 
 
+class _RecordingGit:
+    def __init__(self):
+        self.calls = []
+
+    def log(self, *args):
+        self.calls.append(args)
+        return ""
+
+
+def _reader_with_recording_git():
+    reader = GitReader.__new__(GitReader)
+    recorder = _RecordingGit()
+    reader._repo = type("_Repo", (), {"git": recorder})()
+    return reader, recorder
+
+
+@pytest.mark.parametrize("bad", ["--output=/tmp/x", "HEAD~1", "abc", "a" * 41 + "g", " deadbeef"])
+def test_commits_since_refuses_a_value_that_is_not_a_sha(bad):
+    # H9: since_sha went straight into `git log` argv, so "--output=..." became an option.
+    reader, recorder = _reader_with_recording_git()
+    with pytest.raises(ValueError, match="not a commit SHA"):
+        reader.commits_since(bad)
+    assert recorder.calls == []
+
+
+@pytest.mark.parametrize("field", ["start_exclusive_sha", "end_inclusive_sha"])
+def test_commits_between_refuses_a_value_that_is_not_a_sha(field):
+    reader, recorder = _reader_with_recording_git()
+    values = {"start_exclusive_sha": "a" * 40, "end_inclusive_sha": "b" * 40}
+    values[field] = "--output=/tmp/x"
+    with pytest.raises(ValueError, match="not a commit SHA"):
+        reader.commits_between(**values, limit=5)
+    assert recorder.calls == []
+
+
+def test_commits_between_passes_full_shas_after_end_of_options():
+    reader, recorder = _reader_with_recording_git()
+    reader.commits_between(start_exclusive_sha="a" * 40, end_inclusive_sha="b" * 7, limit=5)
+    args = recorder.calls[0]
+    assert args[-2:] == ("--end-of-options", f"{'a' * 40}..{'b' * 7}")
+
+
 def test_parse_commits_returns_correct_count():
     reader = GitReader.__new__(GitReader)
     commits = reader._parse_log(GIT_LOG_SAMPLE)

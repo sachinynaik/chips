@@ -1,6 +1,7 @@
 from __future__ import annotations
 from dataclasses import dataclass, field
 import math
+import re
 
 from chips.harvester.signals import classify_generated_kind, cochange_entropy_for_file
 
@@ -47,6 +48,16 @@ _LOG_FORMAT = f"{_COMMIT_SEP}%n%H|%an|%aI|%s%n{_FILE_SEP}"
 _MAX_FILES_FOR_COCHANGE = 100
 
 
+_SHA = re.compile(r"[0-9a-fA-F]{7,64}")
+
+
+def _require_sha(value: str) -> str:
+    """H9: range ends reach `git log` argv; only a hex commit id may get there."""
+    if not isinstance(value, str) or not _SHA.fullmatch(value):
+        raise ValueError(f"{value!r} is not a commit SHA")
+    return value
+
+
 class GitReader:
     def __init__(self, repo_path: str) -> None:
         import git
@@ -55,7 +66,7 @@ class GitReader:
     def commits_since(self, since_sha: str | None = None, limit: int = 100) -> list[CommitRecord]:
         args = [f"--max-count={limit}", f"--format={_LOG_FORMAT}", "--name-only"]
         if since_sha:
-            args.append(f"{since_sha}..HEAD")
+            args += ["--end-of-options", f"{_require_sha(since_sha)}..HEAD"]
         raw = self._repo.git.log(*args)
         return self._parse_log(raw)
 
@@ -75,7 +86,8 @@ class GitReader:
             f"--max-count={limit}",
             f"--format={_LOG_FORMAT}",
             "--name-only",
-            f"{start_exclusive_sha}..{end_inclusive_sha}",
+            "--end-of-options",
+            f"{_require_sha(start_exclusive_sha)}..{_require_sha(end_inclusive_sha)}",
         ]
         raw = self._repo.git.log(*args)
         return self._parse_log(raw)
