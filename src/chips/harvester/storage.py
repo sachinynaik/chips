@@ -34,6 +34,14 @@ class RepositoryScopeCollisionError(RuntimeError):
     """Raised when a global legacy SHA belongs to a different repository scope."""
 
 
+class LegacyUnscopedHistoryError(RepositoryScopeCollisionError):
+    """Raised when a scoped harvest meets a SHA stored before repository scoping (H5).
+
+    The row has no repository_id, so it is not another repository's commit: the
+    database holds unscoped history, and the operator must pick one mode for it.
+    """
+
+
 def is_truth_table(table_name: str) -> bool:
     return table_name in TRUTH_TABLES
 
@@ -210,6 +218,17 @@ class PostgresHarvesterStore:
             )
             row = cursor.fetchone()
             if row is None:
+                owner = self._conn.execute(
+                    "SELECT repository_id FROM cortex_git_commits WHERE sha = %s",
+                    (commit.sha,),
+                ).fetchone()
+                if owner is not None and owner[0] is None:
+                    raise LegacyUnscopedHistoryError(
+                        f"raw Git commit {commit.sha} predates repository scoping (it has "
+                        "no repository_id): this database holds unscoped history. Harvest "
+                        "this repository into a fresh database, or unset "
+                        "CHIPS_REPOSITORY_ID and CHIPS_TENANT_ID to keep harvesting it unscoped"
+                    )
                 raise RepositoryScopeCollisionError(
                     "raw Git commit SHA belongs to a different repository scope"
                 )

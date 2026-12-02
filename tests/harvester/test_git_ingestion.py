@@ -5,7 +5,11 @@ from uuid import UUID
 from chips.harvester.git_reader import CommitRecord
 from chips.harvester.ingestion import GitIngestion
 from chips.harvester.repository_scope import RepositoryScope
-from chips.harvester.storage import PostgresHarvesterStore, RepositoryScopeCollisionError
+from chips.harvester.storage import (
+    LegacyUnscopedHistoryError,
+    PostgresHarvesterStore,
+    RepositoryScopeCollisionError,
+)
 from chips.compiler.retrieval import retrieve_file_signals
 
 
@@ -57,6 +61,25 @@ def test_scoped_raw_git_truth_persists_scope_and_rejects_cross_repository_sha(co
         (commit.sha,),
     ).fetchone()
     assert persisted_scope == (scope.repository_id,)
+
+
+def test_scoped_harvest_over_unscoped_legacy_history_names_the_legacy_rows(conn):
+    """H5: a pre-scoping row is reported as legacy history, not another repository's SHA."""
+    commit = _make_commit("legacy-unscoped-sha", ["src/legacy.py"])
+    PostgresHarvesterStore(conn).append_git_commits([commit])
+    scope = RepositoryScope.from_values(
+        repository_id="3f0e8a51-2b7c-4c55-9d1e-6a4b2c8f7e10",
+        tenant_id=None,
+    )
+    store = PostgresHarvesterStore(conn, repository_scope=scope)
+
+    try:
+        store.append_git_commits([commit])
+    except LegacyUnscopedHistoryError as exc:
+        assert "predates repository scoping" in str(exc)
+        store.rollback()
+    else:
+        raise AssertionError("a scoped harvest must not adopt an unscoped legacy SHA")
 
 
 def test_ingest_commit_stored_in_db(conn):

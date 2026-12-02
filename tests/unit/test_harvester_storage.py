@@ -15,6 +15,7 @@ from chips.harvester.storage import (
     TRUTH_TABLES,
     PostgresHarvesterStore,
     IngestedCommitCursor,
+    LegacyUnscopedHistoryError,
     RepositoryScopeCollisionError,
     is_derived_table,
     is_truth_table,
@@ -86,6 +87,31 @@ def test_postgres_store_rejects_a_sha_owned_by_another_scope() -> None:
 
     with pytest.raises(RepositoryScopeCollisionError, match="different repository scope"):
         store.append_git_commits([_commit("a" * 40, ["src/chips/compiler/retrieval.py"])])
+
+
+def test_postgres_store_names_unscoped_legacy_history_instead_of_another_scope() -> None:
+    """H5: a SHA held by a pre-scoping (NULL repository_id) row is not another repository's."""
+    connection = MagicMock()
+    insert_result = MagicMock()
+    insert_result.fetchone.return_value = None
+    owner_result = MagicMock()
+    owner_result.fetchone.return_value = (None,)
+    connection.execute.side_effect = [insert_result, owner_result]
+    scope = RepositoryScope.from_values(
+        repository_id="81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa",
+        tenant_id="3a5d5de5-bf50-4527-8940-3de32a19cf49",
+    )
+    store = PostgresHarvesterStore(connection, repository_scope=scope)
+
+    with pytest.raises(LegacyUnscopedHistoryError, match="predates repository scoping") as raised:
+        store.append_git_commits([_commit("a" * 40, ["src/chips/compiler/retrieval.py"])])
+
+    assert isinstance(raised.value, RepositoryScopeCollisionError)
+    assert "different repository scope" not in str(raised.value)
+    assert "CHIPS_REPOSITORY_ID" in str(raised.value)
+    owner_statement, owner_params = connection.execute.call_args_list[1].args
+    assert "repository_id" in str(owner_statement)
+    assert owner_params == ("a" * 40,)
 
 
 def test_postgres_store_scopes_truth_and_recovery_cursor_reads() -> None:
