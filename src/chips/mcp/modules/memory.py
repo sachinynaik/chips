@@ -29,6 +29,9 @@ class MemoryModule:
         limit: int = 10,
         tenant_id: str | None = None,
     ) -> list[dict[str, Any]]:
+        from chips.tenant import require_tenant
+
+        require_tenant(tenant_id)
         embedding = self._embedder.embed(query)
         conn = self._conn_factory()
         try:

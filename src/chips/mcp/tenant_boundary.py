@@ -13,7 +13,7 @@ from typing import Literal
 from chips.tenant import require_tenant
 
 
-ToolScope = Literal["tenant", "global_operational"]
+ToolScope = Literal["tenant", "global_operational", "global_configuration"]
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,13 @@ _GLOBAL_OPERATIONAL = ToolTenantBoundary(
         "expose tenant content."
     ),
 )
+_GLOBAL_CONFIGURATION = ToolTenantBoundary(
+    scope="global_configuration",
+    reason=(
+        "The operation returns process configuration (policy files) or a static "
+        "stub; it reads no tenant-scoped rows and takes no tenant_id."
+    ),
+)
 
 
 PUBLIC_TOOL_TENANT_BOUNDARIES: dict[str, ToolTenantBoundary] = {
@@ -51,6 +58,21 @@ PUBLIC_TOOL_TENANT_BOUNDARIES: dict[str, ToolTenantBoundary] = {
     "review_constraint_candidate": _TENANT,
     "get_source_health": _GLOBAL_OPERATIONAL,
     "get_harvester_health": _GLOBAL_OPERATIONAL,
+    # V6: served by the production bus (chips.mcp.bus) only.
+    "get_brief": _TENANT,
+    "record_outcome": _TENANT,
+    "submit_verification_result": _TENANT,
+    "submit_brief_review": _TENANT,
+    "backfill_learning_replay": _TENANT,
+    "get_verification_lifecycle": _TENANT,
+    "get_contracts": _TENANT,
+    "get_diffs": _TENANT,
+    "get_test_context": _TENANT,
+    "search_memory": _TENANT,
+    "get_recent_commits": _TENANT,
+    "get_policy": _GLOBAL_CONFIGURATION,
+    "get_runtime_context": _GLOBAL_CONFIGURATION,
+    "get_workflow_state": _GLOBAL_CONFIGURATION,
 }
 
 
