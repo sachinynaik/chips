@@ -427,7 +427,7 @@ class BriefOutcomeRepository:
                         "UPDATE cortex_briefs SET agent_edited_files = %s WHERE brief_id = %s",
                         (merged_files, str(brief_id)),
                     )
-                if files_reconciled or lifecycle_reconciled or replay_reconciled:
+                if commit and (files_reconciled or lifecycle_reconciled or replay_reconciled):
                     self._conn.commit()
                 return existing_id
 
@@ -503,7 +503,8 @@ class BriefOutcomeRepository:
                 verification_result=verification_result,
                 accepted_hypothesis_id=accepted_hypothesis_id,
             )
-        self._conn.commit()
+        if commit:
+            self._conn.commit()
         return UUID(str(row[0]))
 
     def record_with_ack(

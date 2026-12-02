@@ -558,6 +558,23 @@ def test_record_updates_brief_agent_edited_files_when_provided():
     assert sorted(update_params[0]) == ["src/existing.py", "src/new.py"]
 
 
+def test_record_leaves_the_transaction_open_when_commit_is_false():
+    # V9: the caller owns the transaction when it passes commit=False.
+    repo, conn, _ = _make_repo()
+
+    repo.record(uuid.uuid4(), outcome="accepted", commit=False)
+
+    conn.commit.assert_not_called()
+
+
+def test_record_commits_by_default():
+    repo, conn, _ = _make_repo()
+
+    repo.record(uuid.uuid4(), outcome="accepted")
+
+    conn.commit.assert_called_once()
+
+
 def test_record_skips_brief_file_update_when_no_edited_files_provided():
     repo, conn, _ = _make_repo()
 
