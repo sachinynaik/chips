@@ -94,7 +94,9 @@ class GitIngestion:
         reader = GitReader.__new__(GitReader)
         for commit in commits:
             for file_a, file_b, frequency in reader._compute_cochange_pairs([commit]):
-                for left, right in ((file_a, file_b), (file_b, file_a)):
+                # A set, so a self-pair (a path listed twice) counts once, as
+                # the stored row does in partner_frequencies.
+                for left, right in {(file_a, file_b), (file_b, file_a)}:
                     counts = partners.setdefault(left, {})
                     counts[right] = counts.get(right, 0.0) + frequency
             signals = reader._compute_file_signals([commit])

@@ -181,6 +181,7 @@ class _FakeStore:
     upserted_signals: list[dict] = field(default_factory=list)
     snapshots: list[dict] = field(default_factory=list)
     partner_freqs: dict[str, dict[str, float]] = field(default_factory=dict)
+    pair_rows: dict[tuple[str, str], float] = field(default_factory=dict)
     partner_freq_calls: list[str] = field(default_factory=list)
     latest_cursor: IngestedCommitCursor | None = None
     commit_count: int = 0
@@ -200,15 +201,22 @@ class _FakeStore:
         self.rebuilt_defect_shas.append(shas)
 
     def merge_cochange_pairs(self, pairs: list[tuple[str, str, int]]) -> None:
+        # Models cortex_cochange_pairs: one row per (file_a, file_b), summed.
         self.merged_pairs.append(pairs)
         for file_a, file_b, frequency in pairs:
-            for left, right in ((file_a, file_b), (file_b, file_a)):
-                partners = self.partner_freqs.setdefault(left, {})
-                partners[right] = partners.get(right, 0.0) + frequency
+            key = (file_a, file_b)
+            self.pair_rows[key] = self.pair_rows.get(key, 0.0) + frequency
 
     def partner_frequencies(self, file_path: str) -> dict[str, float]:
+        # Mirrors PostgresHarvesterStore.partner_frequencies over pair_rows.
         self.partner_freq_calls.append(file_path)
-        return self.partner_freqs.get(file_path, {})
+        if file_path in self.partner_freqs:
+            return self.partner_freqs[file_path]
+        partners: dict[str, float] = {}
+        for (file_a, file_b), frequency in self.pair_rows.items():
+            if file_path in (file_a, file_b):
+                partners[file_b if file_a == file_path else file_a] = frequency
+        return partners
 
     def upsert_file_signal(
         self,
@@ -419,7 +427,23 @@ def test_derived_signals_do_not_depend_on_batch_boundaries():
 
     assert two_batches.snapshots == one_batch.snapshots
     assert two_batches.upserted_signals == one_batch.upserted_signals
-    assert two_batches.partner_freqs == one_batch.partner_freqs
+    assert two_batches.pair_rows == one_batch.pair_rows
+
+
+def test_in_memory_partner_fold_matches_the_stored_pairs_for_a_repeated_path():
+    # H7 review: a commit that lists a path twice yields a self-pair (x, x). The
+    # store counts it once; the in-memory fold must too, or batches diverge.
+    history = [
+        _commit("d1", ["src/x.py", "src/x.py", "src/y.py"]),
+        _commit("d2", ["src/x.py", "src/y.py"]),
+    ]
+    one_batch = _FakeStore()
+    GitIngestion(one_batch).ingest_commits(history)
+    two_batches = _FakeStore()
+    GitIngestion(two_batches).ingest_commits(history[:1])
+    GitIngestion(two_batches).ingest_commits(history[1:])
+
+    assert two_batches.snapshots == one_batch.snapshots
 
 
 def test_reingesting_a_known_commit_does_not_fold_its_signals_again():
