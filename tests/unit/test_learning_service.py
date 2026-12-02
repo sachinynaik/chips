@@ -211,6 +211,39 @@ def test_recompute_ignores_accepted_results_chips_did_not_attest():
     )
 
 
+def test_recompute_ignores_attested_results_that_are_not_accepted():
+    """CHIPS attestation alone is not enough: only an attested *accepted* result may teach."""
+    from chips.compiler.verification import (
+        ATTESTED_BY_KEY, ATTESTED_BY_VERIFIER, VerificationCheck, VerificationCheckStatus,
+        VerificationResult,
+    )
+
+    def attested(status: VerificationCheckStatus) -> dict:
+        return VerificationResult.from_checks(
+            [VerificationCheck(check_id="test:unit", kind="test", status=status,
+                               source_artifact_ids=("find:source",))],
+            execution_metadata={ATTESTED_BY_KEY: ATTESTED_BY_VERIFIER},
+        ).to_payload()
+
+    memories = json.dumps([{"id": "m1"}])
+    signals = json.dumps([{"item_type": "memory", "item_id": "m1", "score": 0.8}])
+    rows = [
+        (attested("failed"), memories, signals, None),
+        (attested("unavailable"), memories, signals, None),
+    ]
+    conn = MagicMock()
+    with patch.object(BriefLearningService, "_fetch_learning_rows", return_value=rows), patch(
+        "chips.compiler.learning.observe_learning_recompute"
+    ):
+        updated = BriefLearningService(conn).recompute(tenant_id="tenant-x")
+
+    assert updated == 0
+    assert not any(
+        "INSERT INTO cortex_memory_feedback_scores" in str(call[0][0])
+        for call in conn.execute.call_args_list
+    )
+
+
 def test_client_supplied_attestation_is_stripped():
     from chips.compiler.verification import (
         ATTESTED_BY_KEY, ATTESTED_BY_VERIFIER, VerificationCheck, VerificationResult,

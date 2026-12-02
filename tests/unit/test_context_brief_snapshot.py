@@ -204,6 +204,14 @@ def test_context_brief_snapshot_rejects_malformed_payload(
         context_brief_from_snapshot(payload)
 
 
+def test_context_brief_snapshot_rejects_evidence_bundle_of_another_brief() -> None:
+    payload = context_brief_to_snapshot(_brief(evidence_bundle=_bundle()))
+    payload["evidence_bundle"]["bundle_id"] = "87654321-4321-8765-4321-876543218765"
+
+    with pytest.raises(ValueError, match="bundle_id must match brief_id"):
+        context_brief_from_snapshot(payload)
+
+
 # ── F1: caller-pinned files without a clean revision must still round-trip ──
 
 def test_context_brief_snapshot_round_trips_explicit_file_selection_without_revision():

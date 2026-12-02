@@ -41,8 +41,9 @@ def test_capture_rejects_identity_collision_with_different_content():
     conn.execute.return_value.fetchone.return_value = _row(payload={"value": 1})
     repository = VerificationArtifactRepository(conn)
 
+    # Same source kind as the stored row, so only the content comparison can reject it.
     with pytest.raises(ArtifactIdentityCollisionError):
-        repository.capture("tenant-a", "artifact-1", "provider", {"value": 2})
+        repository.capture("tenant-a", "artifact-1", "test", {"value": 2})
 
 
 def test_capture_rejects_identity_collision_with_different_source_kind():

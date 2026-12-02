@@ -99,6 +99,19 @@ def test_label_fails_closed_for_malformed_persisted_brief_timestamp():
     assert result == {"status": "unknown", "reason": "invalid_brief_timestamp"}
 
 
+def test_label_fails_closed_for_a_naive_persisted_brief_timestamp():
+    """A datetime without a UTC offset cannot be ordered against commit times."""
+    conn = MagicMock()
+    brief_row = MagicMock()
+    brief_row.fetchone.return_value = (datetime(2026, 1, 1), ["src/auth.py"])
+    conn.execute.return_value = brief_row
+    verifier = Verifier(conn, now_fn=lambda: T0 + timedelta(days=30))
+
+    result = verifier._label(_entry())
+
+    assert result == {"status": "unknown", "reason": "invalid_brief_timestamp"}
+
+
 def test_label_returns_unknown_when_brief_row_missing():
     conn = MagicMock()
     brief_row = MagicMock()
