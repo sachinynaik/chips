@@ -159,6 +159,9 @@ def _run_codex_process(
         text=True,
         encoding="utf-8",
         errors="replace",
+        # S2-3: on POSIX the agent leads its own process group, so a timeout
+        # can kill codex's node grandchild too, not only the direct child.
+        start_new_session=sys.platform != "win32",
     )
     try:
         stdout, _stderr = process.communicate(prompt, timeout=timeout_seconds)
@@ -183,14 +186,25 @@ def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
+_SIGKILL = 9  # signal.SIGKILL; the signal module lacks it on Windows
+
+
 def _kill_process_tree(process: subprocess.Popen[str]) -> None:
-    if sys.platform == "win32" and process.poll() is None:
-        subprocess.run(
-            ["taskkill.exe", "/F", "/T", "/PID", str(process.pid)],
-            capture_output=True,
-            check=False,
-            timeout=10,
-        )
+    if sys.platform == "win32":
+        if process.poll() is None:
+            subprocess.run(
+                ["taskkill.exe", "/F", "/T", "/PID", str(process.pid)],
+                capture_output=True,
+                check=False,
+                timeout=10,
+            )
+    else:
+        # The group outlives its leader, so kill it even if the child exited.
+        # start_new_session made the child's pid the group id.
+        try:
+            os.killpg(process.pid, _SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
     if process.poll() is None:
         process.kill()
 

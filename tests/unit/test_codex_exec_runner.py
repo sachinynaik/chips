@@ -4,6 +4,8 @@ from datetime import UTC, datetime
 import os
 from pathlib import Path
 import subprocess
+import sys
+import time
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -357,6 +359,52 @@ def test_process_does_not_hang_when_a_grandchild_keeps_the_pipes_open(monkeypatc
 
     assert output.returncode == 124
     assert "early" in output.stdout
+
+
+def test_posix_timeout_kills_the_agent_process_group(monkeypatch) -> None:
+    # S2-3: on POSIX, process.kill() reaches only the direct child; codex's
+    # node grandchild would keep editing the arm worktree after the evaluator
+    # moved on. The agent starts in its own session and the group is killed.
+    _install_popen(
+        monkeypatch,
+        [subprocess.TimeoutExpired(["codex"], 5.0, output="early"), "early"],
+    )
+    monkeypatch.setattr("chips.evaluation.codex_exec_runner.sys.platform", "linux")
+    killed_groups: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        "chips.evaluation.codex_exec_runner.os.killpg",
+        lambda pgid, sig: killed_groups.append((pgid, sig)),
+        raising=False,
+    )
+
+    output = _run_codex_process(["codex", "exec"], "task", Path("repo"), timeout_seconds=5.0)
+
+    assert output.returncode == 124
+    assert _FakePopen.instances[0].kwargs.get("start_new_session") is True
+    assert killed_groups == [(4321, 9)]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_posix_timeout_leaves_no_grandchild_running(tmp_path) -> None:
+    marker = tmp_path / "grandchild-survived"
+    grandchild = (
+        "import pathlib, time; time.sleep(1.5); "
+        f"pathlib.Path({str(marker)!r}).write_text('alive')"
+    )
+    child = (
+        "import subprocess, sys, time; "
+        f"subprocess.Popen([sys.executable, '-c', {grandchild!r}]); "
+        "time.sleep(30)"
+    )
+
+    started = time.monotonic()
+    output = _run_codex_process([sys.executable, "-c", child], "task", tmp_path, timeout_seconds=0.5)
+    elapsed = time.monotonic() - started
+    time.sleep(2.5)
+
+    assert output.returncode == 124
+    assert elapsed < 5, "the final read waited on pipes a surviving grandchild held"
+    assert not marker.exists(), "the grandchild outlived the timeout kill"
 
 
 @pytest.mark.parametrize("timeout_seconds", [0, -1])
