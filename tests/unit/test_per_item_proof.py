@@ -109,6 +109,22 @@ def test_nothing_provable_is_unavailable(tmp_path):
     assert {"id": "mem:bad", "reason": "no_exact_source_span"} in proof.dropped
 
 
+def test_brief_emptied_by_the_compact_check_is_unavailable_not_partial(tmp_path, monkeypatch):
+    # S2-2: the emptiness check ran before compact pruning, so a brief whose every
+    # item failed only the compact check was served as "partial" with nothing in it.
+    repo, rev = _repo(tmp_path)
+    brief = _brief(rev, [_item("mem:a", rev, "answer = 42")], file_selection=FileSelection(
+        origin=FileSelectionOrigin.EXPLICIT, repository_id=None, candidate_limit=None, items=(),
+    ), retrieved=RetrievedItems())
+    monkeypatch.setattr("chips.compiler.brief_proof._compact_item_proved", lambda item, root: False)
+
+    proof = prove_agent_brief(brief, repo)
+
+    assert proof.status == "unavailable"
+    assert proof.projection is None
+    assert {"id": "mem:a", "reason": "no_exact_source_span"} in proof.dropped
+
+
 def test_unconfigured_repository_is_unavailable(tmp_path):
     _, rev = _repo(tmp_path)
 

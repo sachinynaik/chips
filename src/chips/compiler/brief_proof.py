@@ -173,4 +173,7 @@ def prove_agent_brief(brief: ContextBrief, repo_root: Path | None) -> AgentBrief
             else:
                 drop(item.get("evidence_id", "unknown"), "no_exact_source_span")
         projection[bucket] = kept
+    # S2-2: re-check emptiness after compact pruning; never serve an empty "partial".
+    if not kept_files and not projection.get("evidence") and not projection.get("constraint_evidence"):
+        return AgentBriefProof("unavailable", None, dropped, ["brief contains no source-backed evidence"])
     return AgentBriefProof("partial" if dropped else "verified", projection, dropped, [])
