@@ -42,6 +42,24 @@ def test_record_persists_advisory_review_without_outcome_or_learning_columns() -
     conn.commit.assert_called_once()
 
 
+def test_record_stores_the_review_under_the_briefs_tenant_when_caller_omits_it() -> None:
+    # F3: a review of a tenanted brief used to be stored untenanted.
+    brief_id = uuid4()
+    created_at = datetime.now(timezone.utc)
+    conn = MagicMock()
+    conn.execute.side_effect = [
+        MagicMock(fetchone=MagicMock(return_value=("tenant-x",))),
+        MagicMock(fetchone=MagicMock(return_value=(created_at,))),
+    ]
+
+    recorded = BriefReviewRepository(conn).record(_review(brief_id))
+
+    insert_sql, insert_params = conn.execute.call_args_list[1].args
+    assert "INSERT INTO cortex_brief_reviews" in insert_sql
+    assert insert_params[2] == "tenant-x"
+    assert recorded.tenant_id == "tenant-x"
+
+
 def test_record_returns_existing_review_for_idempotency_retry() -> None:
     brief_id = uuid4()
     existing_id = uuid4()

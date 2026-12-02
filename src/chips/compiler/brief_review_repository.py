@@ -90,7 +90,8 @@ class BriefReviewRepository:
             (
                 str(review_id),
                 str(review.brief_id),
-                tenant_id,
+                # F3: a review belongs to its brief's tenant, never to whatever the caller passed.
+                stored_tenant,
                 review.reviewer,
                 review.verdict,
                 review.relevance,
