@@ -51,3 +51,24 @@ def test_get_recent_commits_limit_respected(conn):
 
     results = get_recent_commits(conn=conn, limit=3)
     assert len(results) <= 3
+
+
+def test_get_recent_commits_returns_only_the_callers_tenant(conn):
+    # V6: commits and co-change pairs carry tenant_id; a tenant sees only its own.
+    from chips.harvester.repository_scope import RepositoryScope
+    from chips.harvester.storage import PostgresHarvesterStore
+
+    tenant_a = "6a1e3c2b-8d4f-4e5a-9b7c-0d1e2f3a4b5c"
+    tenant_b = "7b2f4d3c-9e5a-4f6b-8c7d-1e2f3a4b5c6d"
+    for tenant, repo, sha in (
+        (tenant_a, "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f", "tenant-a-commit"),
+        (tenant_b, "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a", "tenant-b-commit"),
+    ):
+        scope = RepositoryScope.from_values(repository_id=repo, tenant_id=tenant)
+        PostgresHarvesterStore(conn, repository_scope=scope).append_git_commits(
+            [_commit(sha, ["src/a.py"])]
+        )
+
+    results = get_recent_commits(conn=conn, limit=10, tenant_id=tenant_a)
+
+    assert [r["sha"] for r in results] == ["tenant-a-commit"]
