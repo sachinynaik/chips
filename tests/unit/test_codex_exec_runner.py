@@ -386,25 +386,39 @@ def test_posix_timeout_kills_the_agent_process_group(monkeypatch) -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
 def test_posix_timeout_leaves_no_grandchild_running(tmp_path) -> None:
-    marker = tmp_path / "grandchild-survived"
+    # A fresh folder per run: conftest's tmp_path is a fixed, uncleaned path,
+    # so a marker left by one bad run would fail every later run (ci-engineer N1).
+    work = tmp_path / uuid4().hex
+    work.mkdir(parents=True)
+    spawned = work / "grandchild-spawned"
+    survived = work / "grandchild-survived"
     grandchild = (
-        "import pathlib, time; time.sleep(1.5); "
-        f"pathlib.Path({str(marker)!r}).write_text('alive')"
+        "import pathlib, time; "
+        f"pathlib.Path({str(spawned)!r}).write_text('up'); time.sleep(5); "
+        f"pathlib.Path({str(survived)!r}).write_text('alive')"
     )
-    child = (
-        "import subprocess, sys, time; "
-        f"subprocess.Popen([sys.executable, '-c', {grandchild!r}]); "
-        "time.sleep(30)"
+    # The child waits until the grandchild exists before it idles, so the kill
+    # cannot land before there is a grandchild to kill (ci-engineer N2).
+    child = "\n".join(
+        [
+            "import pathlib, subprocess, sys, time",
+            f"subprocess.Popen([sys.executable, '-c', {grandchild!r}])",
+            "deadline = time.monotonic() + 10",
+            f"while not pathlib.Path({str(spawned)!r}).exists() and time.monotonic() < deadline:",
+            "    time.sleep(0.05)",
+            "time.sleep(30)",
+        ]
     )
 
     started = time.monotonic()
-    output = _run_codex_process([sys.executable, "-c", child], "task", tmp_path, timeout_seconds=0.5)
+    output = _run_codex_process([sys.executable, "-c", child], "task", work, timeout_seconds=3.0)
     elapsed = time.monotonic() - started
-    time.sleep(2.5)
+    time.sleep(6)
 
+    assert spawned.exists(), "the grandchild never started, so nothing was tested"
     assert output.returncode == 124
-    assert elapsed < 5, "the final read waited on pipes a surviving grandchild held"
-    assert not marker.exists(), "the grandchild outlived the timeout kill"
+    assert elapsed < 8, "the final read waited on pipes a surviving grandchild held"
+    assert not survived.exists(), "the grandchild outlived the timeout kill"
 
 
 @pytest.mark.parametrize("timeout_seconds", [0, -1])

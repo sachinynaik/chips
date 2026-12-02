@@ -110,7 +110,9 @@ def _structural_items_cover(items: list[dict], anchors: list[str]) -> bool:
 
     F4: a substring of the rendered text is not coverage; ``get_user`` would be
     "covered" by ``get_user_by_id`` or by a mere call site. The defined name is
-    the last segment of ``struct:<path>:<name>``.
+    the last segment of ``struct:<path>:<name>``. Names are compared exactly, so a
+    qualified anchor (``Class.method``, ``Foo::bar``) against a bare item name, or
+    the reverse, counts as not covered: it fails closed (no shortcut), never open.
     """
     defined = {
         str(item.get("item_id", "")).rsplit(":", 1)[-1]

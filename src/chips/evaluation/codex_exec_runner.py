@@ -202,6 +202,9 @@ def _kill_process_tree(process: subprocess.Popen[str]) -> None:
         # The group outlives its leader, so kill it even if the child exited.
         # start_new_session made the child's pid the group id.
         try:
+            # The group outlives its leader. Safe while the leader is unreaped:
+            # a timed-out communicate() does not reap, so the pid (the group id)
+            # cannot have been reused. Do not reap before this call.
             os.killpg(process.pid, _SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
