@@ -430,6 +430,33 @@ def test_derived_signals_do_not_depend_on_batch_boundaries():
     assert two_batches.pair_rows == one_batch.pair_rows
 
 
+def _dated(sha: str, files: list[str], committed_at: str) -> CommitRecord:
+    return CommitRecord(
+        sha=sha, author="test", committed_at=committed_at, message=f"commit {sha}",
+        files_changed=files,
+    )
+
+
+def test_fold_follows_commit_time_not_git_log_order():
+    # Review B1: GitReader returns git log order, newest first. The fold must
+    # run oldest first, the order truth_commits() gives a rebuild.
+    oldest_first = [
+        _dated("e101", ["src/focal.py", "src/first_partner.py"], "2026-05-12T12:00:00+00:00"),
+        _dated("e101b", ["src/focal.py", "src/first_partner.py"], "2026-05-12T13:00:00+00:00"),
+        # Same instant as e102b written in another offset: time, then sha, decides.
+        _dated("e102", ["src/focal.py", "src/second_partner.py"], "2026-05-13T14:00:00+02:00"),
+        _dated("e102b", ["src/focal.py", "src/second_partner.py"], "2026-05-13T12:00:00+00:00"),
+    ]
+    as_rebuilt = _FakeStore()
+    GitIngestion(as_rebuilt).ingest_commits(oldest_first)
+    as_polled = _FakeStore()
+    GitIngestion(as_polled).ingest_commits(list(reversed(oldest_first)))
+
+    assert _focal_entropy_by_sha(as_polled) == {"e101": 0.0, "e101b": 0.0, "e102": 0.0, "e102b": 1.0}
+    assert as_polled.snapshots == as_rebuilt.snapshots
+    assert as_polled.upserted_signals == as_rebuilt.upserted_signals
+
+
 def test_in_memory_partner_fold_matches_the_stored_pairs_for_a_repeated_path():
     # H7 review: a commit that lists a path twice yields a self-pair (x, x). The
     # store counts it once; the in-memory fold must too, or batches diverge.

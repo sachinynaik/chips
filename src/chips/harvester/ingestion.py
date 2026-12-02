@@ -1,5 +1,6 @@
 from __future__ import annotations
 from collections.abc import Mapping
+from datetime import datetime
 
 import psycopg
 
@@ -7,6 +8,14 @@ from chips.compiler.fragility import fragility_inputs, fragility_score
 from chips.harvester.git_reader import CommitRecord, GitReader
 from chips.harvester.signals import classify_generated_kind, cochange_entropy_for_file
 from chips.harvester.storage import HarvesterStore, PostgresHarvesterStore
+
+
+def _truth_order(commit: CommitRecord) -> tuple[datetime, str]:
+    """The key truth_commits() orders by: committed_at as an instant, then sha."""
+    committed_at = commit.committed_at
+    if isinstance(committed_at, str):
+        committed_at = datetime.fromisoformat(committed_at)
+    return committed_at, commit.sha
 
 
 class GitIngestion:
@@ -56,6 +65,9 @@ class GitIngestion:
         self._store.rebuild_defect_corpus_for_shas([commit.sha for commit in commits])
 
     def _fold_cochange_and_file_signals(self, commits: list[CommitRecord]) -> None:
+        # Fold oldest first, in the order truth_commits() gives a rebuild
+        # (committed_at, sha); GitReader hands over git log order, newest first.
+        commits = sorted(commits, key=_truth_order)
         # Read partner counts before this batch's pairs are merged; the signal
         # fold then advances them commit by commit in memory.
         partners = self._partner_frequencies_before(commits)
