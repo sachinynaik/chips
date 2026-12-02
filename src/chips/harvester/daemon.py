@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 from typing import Protocol
 from uuid import UUID
@@ -34,6 +35,33 @@ class HeartbeatStatusWriter(Protocol):
     def heartbeat(self, run_id: UUID) -> bool: ...
 
 
+def _require_embed_batch_within_lease(embedder: object, lease_timeout_seconds: float) -> None:
+    """Bound one embed_batch call, the unit between lease refreshes, by the lease (H8).
+
+    The lease is refreshed once per _EMBED_BATCH_SIZE chunk. An embedder that
+    splits a chunk into several HTTP requests gives each the full timeout, so
+    the worst case is requests x timeout, not one request.
+    """
+    request_timeout = getattr(embedder, "timeout_seconds", None)
+    if not isinstance(request_timeout, (int, float)) or isinstance(request_timeout, bool):
+        return
+    texts_per_request = getattr(embedder, "max_texts_per_request", None)
+    requests = (
+        math.ceil(_EMBED_BATCH_SIZE / texts_per_request)
+        if isinstance(texts_per_request, int)
+        and not isinstance(texts_per_request, bool)
+        and texts_per_request > 0
+        else 1
+    )
+    if requests * request_timeout >= lease_timeout_seconds:
+        raise ValueError(
+            "embedding timeout must be below active lease timeout so a heartbeat cannot "
+            f"expire mid-batch: one embed_batch of {_EMBED_BATCH_SIZE} texts makes "
+            f"{requests} requests of up to {request_timeout:g}s each, against a "
+            f"{lease_timeout_seconds:g}s lease"
+        )
+
+
 class HarvesterDaemon:
     def __init__(
         self,
@@ -51,15 +79,7 @@ class HarvesterDaemon:
         active_lease_timeout_seconds = validate_active_lease_timeout(
             active_lease_timeout_seconds
         )
-        embed_timeout = getattr(embedder, "timeout_seconds", None)
-        if (
-            isinstance(embed_timeout, (int, float))
-            and not isinstance(embed_timeout, bool)
-            and embed_timeout >= active_lease_timeout_seconds
-        ):
-            raise ValueError(
-                "embedding timeout must be below active lease timeout so a heartbeat cannot expire mid-batch"
-            )
+        _require_embed_batch_within_lease(embedder, active_lease_timeout_seconds)
         self._conn = conn
         self._embedder = embedder
         self._repo_path = repo_path

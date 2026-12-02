@@ -127,6 +127,11 @@ class E5HttpEmbedder:
         return self._timeout
 
     @property
+    def max_texts_per_request(self) -> int:
+        """Texts one HTTP request carries; a larger embed_batch makes several (H8)."""
+        return _E5_MAX_DOCUMENT_BATCH_SIZE
+
+    @property
     def api_style(self) -> Literal["chips", "openai"]:
         """Return the explicitly selected HTTP wire contract."""
         return self._api_style

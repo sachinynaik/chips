@@ -6,7 +6,7 @@ from uuid import UUID
 import pytest
 
 from chips.harvester.daemon import HarvesterDaemon
-from chips.harvester.embedding import OllamaEmbedder
+from chips.harvester.embedding import E5HttpEmbedder, EmbeddingSpace, OllamaEmbedder
 from chips.harvester.extractor import CommitMemoryExtractor
 from chips.harvester.git_reader import CommitRecord
 
@@ -75,6 +75,50 @@ def test_daemon_rejects_embedding_timeout_that_can_expire_active_lease():
             repo_path=".",
             active_lease_timeout_seconds=300.0,
         )
+
+
+def _e5_embedder(timeout: float) -> E5HttpEmbedder:
+    return E5HttpEmbedder(
+        "http://e5.invalid",
+        EmbeddingSpace(
+            provider="e5",
+            model="intfloat/multilingual-e5-base",
+            version="1.0.0",
+            dimensions=768,
+            metric="cosine",
+            normalized=True,
+            query_prefix="query: ",
+            document_prefix="passage: ",
+        ),
+        timeout=timeout,
+    )
+
+
+def test_e5_embedder_reports_how_many_texts_one_request_carries():
+    assert _e5_embedder(30.0).max_texts_per_request == 32
+
+
+def test_daemon_bounds_a_whole_embed_batch_not_one_request_against_the_lease():
+    # H8: the daemon refreshes its lease once per 64-record chunk; E5 splits that
+    # chunk into two 32-text requests, each allowed the full timeout. 2 x 200s
+    # can outlive a 300s lease even though one request (200s) cannot.
+    with pytest.raises(ValueError, match="2 requests of up to 200"):
+        HarvesterDaemon(
+            conn=_conn(),
+            embedder=_e5_embedder(200.0),
+            repo_path=".",
+            active_lease_timeout_seconds=300.0,
+        )
+
+
+def test_daemon_accepts_an_embed_batch_that_fits_inside_the_lease():
+    HarvesterDaemon(
+        conn=_conn(),
+        embedder=_e5_embedder(140.0),
+        repo_path=".",
+        active_lease_timeout_seconds=300.0,
+        harvester_store=MagicMock(),
+    )
 
 
 @pytest.mark.parametrize("lease_timeout", [0.0, float("inf")])
