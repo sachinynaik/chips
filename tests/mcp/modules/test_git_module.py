@@ -38,7 +38,7 @@ def test_git_module_register_adds_tool_to_app():
     assert "get_recent_commits" in list(app._tool_manager._tools.keys())
 
 
-def test_get_recent_commits_filters_commits_and_pairs_by_tenant():
+def test_get_recent_commits_filters_commits_by_tenant_and_pairs_by_commit_files():
     # V6: the bus serves this tool; tenant-scoped rows must not cross tenants.
     from chips.mcp.tools.git import get_recent_commits
 
@@ -55,8 +55,9 @@ def test_get_recent_commits_filters_commits_and_pairs_by_tenant():
     pair_sql, pair_params = conn.execute.call_args_list[1].args
     assert "tenant_id = %s" in str(commit_sql)
     assert commit_params == ("tenant-a", 4)
-    assert "tenant_id = %s" in str(pair_sql)
-    assert pair_params == (["src/a.py"], ["src/a.py"], "tenant-a")
+    # Review N1: cortex_cochange_pairs has no tenant written, so no pair filter.
+    assert "tenant_id" not in str(pair_sql)
+    assert pair_params == (["src/a.py"], ["src/a.py"])
 
 
 def test_get_recent_commits_module_passes_tenant_and_fails_closed(monkeypatch):

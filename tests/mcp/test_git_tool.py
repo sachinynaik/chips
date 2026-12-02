@@ -65,10 +65,16 @@ def test_get_recent_commits_returns_only_the_callers_tenant(conn):
         (tenant_b, "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a", "tenant-b-commit"),
     ):
         scope = RepositoryScope.from_values(repository_id=repo, tenant_id=tenant)
-        PostgresHarvesterStore(conn, repository_scope=scope).append_git_commits(
-            [_commit(sha, ["src/a.py"])]
+        files = ["src/a.py", "src/b.py"] if tenant == tenant_a else ["src/c.py", "src/d.py"]
+        GitIngestion(PostgresHarvesterStore(conn, repository_scope=scope)).ingest_commits(
+            [_commit(sha, files)]
         )
 
     results = get_recent_commits(conn=conn, limit=10, tenant_id=tenant_a)
 
     assert [r["sha"] for r in results] == ["tenant-a-commit"]
+    # Review N1: pairs carry no tenant (a global derived table, L1), so a
+    # tenant filter on them returned none; the commit's own pairs must show.
+    assert [(p["file_a"], p["file_b"]) for p in results[0]["cochange_pairs"]] == [
+        ("src/a.py", "src/b.py")
+    ]
