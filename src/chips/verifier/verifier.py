@@ -125,9 +125,10 @@ class Verifier:
         self, entry: DecisionLogEntry
     ) -> tuple[datetime | None, list[str] | None] | None:
         row = self._conn.execute(  # type: ignore[arg-type]
+            # V11: label only from the decision's own tenant's brief.
             "SELECT generated_at, agent_edited_files FROM cortex_briefs "
-            "WHERE brief_id = %s",
-            (str(entry.brief_id),),
+            "WHERE brief_id = %s AND tenant_id IS NOT DISTINCT FROM %s",
+            (str(entry.brief_id), entry.tenant_id),
         ).fetchone()
         if row is None:
             return None

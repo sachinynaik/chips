@@ -26,6 +26,31 @@ class _Connection:
         return _Cursor(self.rows)
 
 
+def test_brief_context_reads_only_the_decisions_tenant() -> None:
+    # V11: the brief read had no tenant predicate.
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    class _OneRow:
+        def fetchone(self):
+            return None
+
+    calls: list[tuple[object, tuple[object, ...]]] = []
+
+    class _Conn:
+        def execute(self, query, params):
+            calls.append((query, params))
+            return _OneRow()
+
+    entry = SimpleNamespace(brief_id=uuid4(), tenant_id="tenant-a")
+
+    assert Verifier(_Conn())._brief_context(entry) is None  # type: ignore[arg-type]
+
+    query, params = calls[0]
+    assert "tenant_id IS NOT DISTINCT FROM %s" in str(query)
+    assert params == (str(entry.brief_id), "tenant-a")
+
+
 def test_unlabeled_uses_composed_tenant_sql_and_preserves_rows(monkeypatch) -> None:
     conn = _Connection(rows=[("first",), ("second",)])
     monkeypatch.setattr(
