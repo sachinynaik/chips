@@ -61,6 +61,10 @@ def candidate_file_paths_from_memories(
     seen: set[str] = set()
     for source in sources:
         for path in paths_by_source.get(source, []):
+            # F6: structural retrieval reads these from disk; admit them exactly
+            # as the scoped selection does (infer_file_selection).
+            if not is_admissible_repository_path(path):
+                continue
             if path not in seen:
                 candidates.append(path)
                 seen.add(path)

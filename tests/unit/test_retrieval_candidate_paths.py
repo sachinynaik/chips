@@ -69,6 +69,36 @@ def test_candidate_selection_keeps_repository_and_commit_provenance() -> None:
     assert selection.items[1].source_commit_ids == ("sha-auth",)
 
 
+class _UnsafeCandidateStore(_CandidateStore):
+    def files_for_commit_sources(self, sources):
+        self.sources = sources
+        return {
+            "sha-bad": [
+                "/etc/outside.py",
+                "../outside.py",
+                "src/../../outside.py",
+                "C:/outside.py",
+                "src\\outside.py",
+                "src/ok.py",
+                "src/also_ok.py",
+            ],
+        }
+
+
+def test_unscoped_candidate_paths_pass_the_same_admission_as_scoped() -> None:
+    # F6: these paths are read from disk by structural retrieval, which joins a
+    # relative path onto the source root and reads an absolute one as given.
+    # The scoped branch drops inadmissible paths; the unscoped one must too,
+    # and a dropped path must not use up the candidate limit.
+    paths = candidate_file_paths_from_memories(
+        _UnsafeCandidateStore(),
+        [{"source": "sha-bad"}],
+        limit=2,
+    )
+
+    assert paths == ["src/ok.py", "src/also_ok.py"]
+
+
 def test_candidate_paths_ignore_memories_without_commit_sources() -> None:
     store = _CandidateStore()
 
