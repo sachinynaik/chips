@@ -466,6 +466,54 @@ def test_record_rejects_resolved_constraints_without_accepted_hypothesis(conn):
         )
 
 
+@pytest.mark.parametrize("method", ["record", "record_with_ack"])
+def test_concurrent_outcomes_keep_both_writers_edited_files(conn, psycopg_url, method):
+    # V7: the read-merge-write of agent_edited_files must not lose a concurrent
+    # writer's files. Writer A holds its transaction open; writer B starts meanwhile.
+    import threading
+
+    import psycopg
+
+    brief_id = uuid4()
+    tenant_id = str(uuid4())
+    _insert_brief(conn, brief_id, tenant_id=tenant_id)
+    getattr(BriefOutcomeRepository(conn), method)(
+        brief_id, outcome="ignored", tenant_id=tenant_id,
+        edited_files=["src/a.py"], commit=False,
+    )
+
+    second = psycopg.connect(psycopg_url, autocommit=False)
+    second.execute("SET lock_timeout = '30s'")
+    second.commit()
+    result: dict[str, object] = {}
+
+    def writer_b() -> None:
+        try:
+            getattr(BriefOutcomeRepository(second), method)(
+                brief_id, outcome="ignored", tenant_id=tenant_id, edited_files=["src/b.py"],
+            )
+            result["ok"] = True
+        except Exception as error:  # surfaced by the assertion below
+            result["error"] = error
+
+    thread = threading.Thread(target=writer_b)
+    try:
+        thread.start()
+        thread.join(1.5)  # B reaches its read of the brief row while A is still open
+        conn.commit()
+        thread.join(40)
+        assert not thread.is_alive()
+        assert "error" not in result, result.get("error")
+        files = conn.execute(
+            "SELECT agent_edited_files FROM cortex_briefs WHERE brief_id = %s",
+            (str(brief_id),),
+        ).fetchone()[0]
+        assert sorted(files) == ["src/a.py", "src/b.py"]
+    finally:
+        thread.join(5)
+        second.close()
+
+
 def test_verified_rejection_enqueues_one_pending_candidate_atomically(conn):
     brief_id = uuid4()
     tenant_id = str(uuid4())

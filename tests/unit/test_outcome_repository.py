@@ -567,6 +567,29 @@ def test_record_leaves_the_transaction_open_when_commit_is_false():
     conn.commit.assert_not_called()
 
 
+def test_record_locks_the_brief_row_before_merging_edited_files():
+    # V7: the brief read feeds a read-merge-write of agent_edited_files.
+    repo, conn, _ = _make_repo()
+
+    repo.record(uuid.uuid4(), outcome="accepted")
+
+    brief_sql = conn.execute.call_args_list[0][0][0]
+    assert "FROM cortex_briefs" in brief_sql and "FOR UPDATE" in brief_sql
+
+
+def test_record_with_ack_locks_the_brief_row_before_merging_edited_files():
+    conn = MagicMock()
+    brief_mock = MagicMock()
+    brief_mock.fetchone.return_value = None
+    conn.execute.return_value = brief_mock
+
+    with pytest.raises(ValueError, match="brief_id not found"):
+        BriefOutcomeRepository(conn).record_with_ack(uuid.uuid4(), outcome="accepted")
+
+    brief_sql = conn.execute.call_args_list[0][0][0]
+    assert "FROM cortex_briefs" in brief_sql and "FOR UPDATE" in brief_sql
+
+
 def test_record_commits_by_default():
     repo, conn, _ = _make_repo()
 

@@ -337,7 +337,8 @@ class BriefOutcomeRepository:
 
         # Brief existence + tenant validation
         brief_row = self._conn.execute(
-            "SELECT tenant_id, agent_edited_files, scope FROM cortex_briefs WHERE brief_id = %s",
+            # V7: lock the row; agent_edited_files is read, merged and written back.
+            "SELECT tenant_id, agent_edited_files, scope FROM cortex_briefs WHERE brief_id = %s FOR UPDATE",
             (str(brief_id),),
         ).fetchone()
         if brief_row is None:
@@ -526,7 +527,8 @@ class BriefOutcomeRepository:
             verification_result, source_artifact_resolver
         )
         brief_row = self._conn.execute(
-            "SELECT tenant_id, agent_edited_files, scope FROM cortex_briefs WHERE brief_id = %s",
+            # V7: lock the row; agent_edited_files is read, merged and written back.
+            "SELECT tenant_id, agent_edited_files, scope FROM cortex_briefs WHERE brief_id = %s FOR UPDATE",
             (str(brief_id),),
         ).fetchone()
         if brief_row is None:
