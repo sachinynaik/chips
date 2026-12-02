@@ -281,8 +281,16 @@ def review_constraint_candidate(
             if candidate is None or candidate.status != "pending":
                 reviewed = False
             else:
+                # V10: never widen an unscoped candidate to a global ("*") constraint.
+                # The reviewer adds the constraint with an explicit scope_pattern and
+                # links it through promoted_constraint_id instead.
+                if candidate.scope is None or not candidate.scope.strip():
+                    raise ValueError(
+                        "an unscoped candidate cannot be auto-promoted; add the constraint "
+                        "with an explicit scope_pattern and pass promoted_constraint_id"
+                    )
                 promoted_constraint_uuid, created_constraint = ConstraintRepository(conn).add_with_status(
-                    scope_pattern=candidate.scope or "*",
+                    scope_pattern=candidate.scope,
                     kind=candidate.proposed_kind,
                     text=candidate.claim,
                     reason=candidate.mechanism,

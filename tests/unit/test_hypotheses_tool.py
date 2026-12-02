@@ -347,6 +347,61 @@ def test_review_constraint_candidate_auto_promotes_when_constraint_id_not_suppli
     conn.rollback.assert_not_called()
 
 
+@pytest.mark.parametrize("scope", [None, "", "   "])
+def test_review_constraint_candidate_refuses_to_auto_promote_an_unscoped_candidate(
+    monkeypatch, scope
+):
+    # V10: an unscoped candidate used to become a global ("*") constraint.
+    conn = MagicMock()
+    candidate = QueuedConstraintCandidate(
+        id=uuid4(),
+        tenant_id="tenant-x",
+        scope=scope,
+        claim="avoid bypassing lock",
+        mechanism="race on checkout path",
+        cited_evidence=["mem:1"],
+        source_brief_id=uuid4(),
+        source_hypothesis_id="h1",
+        proposed_kind="known_issue",
+        proposed_target={"path": "src/pay.py"},
+        status="pending",
+        created_at=datetime.now(timezone.utc),
+    )
+    add_calls = []
+
+    class FakeRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def get(self, cid, *, tenant_id=None):
+            return candidate
+
+        def review(self, cid, **kwargs):
+            raise AssertionError("an unscoped candidate must not be reviewed as promoted")
+
+    class FakeConstraintRepo:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def add_with_status(self, **kwargs):
+            add_calls.append(kwargs)
+            return uuid4(), True
+
+    monkeypatch.setattr("chips.mcp.tools.hypotheses.ConstraintCandidateRepository", FakeRepo)
+    monkeypatch.setattr("chips.mcp.tools.hypotheses.ConstraintRepository", FakeConstraintRepo)
+
+    with pytest.raises(ValueError, match="unscoped candidate"):
+        review_constraint_candidate(
+            conn,
+            candidate_id=str(candidate.id),
+            resolution="promoted",
+            tenant_id="tenant-x",
+        )
+
+    assert add_calls == []
+    conn.commit.assert_not_called()
+
+
 def test_review_constraint_candidate_rejects_an_unverified_external_constraint_id(
     monkeypatch,
 ):
