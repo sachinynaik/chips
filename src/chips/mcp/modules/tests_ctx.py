@@ -20,6 +20,9 @@ class TestsModule:
         limit: int = 20,
         tenant_id: str | None = None,
     ) -> dict:
+        from chips.tenant import require_tenant
+
+        require_tenant(tenant_id)
         conn = self._conn_factory()
         try:
             return _get_test_context(conn, scope=scope, limit=limit, tenant_id=tenant_id)

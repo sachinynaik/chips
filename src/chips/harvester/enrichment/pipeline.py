@@ -72,6 +72,9 @@ class EnrichmentPipeline:
         diff_content, hunk_headers = self._git_diff.fetch(commit.sha)
 
         analyzer_status: dict[str, str] = {}
+        analyzer_status["git_diff"] = getattr(
+            self._git_diff, "last_status", AnalyzerStatus.OK.value
+        )
         complexity_metrics = self._complexity.analyze(commit.files_changed)
         analyzer_status["complexity"] = getattr(
             self._complexity, "last_status", AnalyzerStatus.OK.value
@@ -147,6 +150,9 @@ class EnrichmentPipeline:
             conn = self._conn_factory()
             try:
                 similar_commits = self._code_embedder.find_similar_commits(diff_content, conn)
+                analyzer_status["code_embed"] = getattr(
+                    self._code_embedder, "last_status", AnalyzerStatus.OK.value
+                )
             finally:
                 conn.close()
 
@@ -160,11 +166,17 @@ class EnrichmentPipeline:
         )
 
         refactoring_type = self._refactoring.detect(diff_content)
+        analyzer_status["refactoring"] = getattr(
+            self._refactoring, "last_status", AnalyzerStatus.OK.value
+        )
         cpg_findings = self._joern.analyze(commit.files_changed)
         analyzer_status["joern"] = getattr(
             self._joern, "last_status", AnalyzerStatus.OK.value
         )
         defect_risk = self._defect.predict(diff_content, commit.message)
+        analyzer_status["defect"] = getattr(
+            self._defect, "last_status", AnalyzerStatus.OK.value
+        )
 
         scope_memories: list[dict] = []
         cochange_pairs: list[dict] = []
@@ -176,6 +188,9 @@ class EnrichmentPipeline:
                     commit.message,
                     conn=conn,
                     files_changed=commit.files_changed,
+                )
+                analyzer_status["defect"] = getattr(
+                    self._defect, "last_status", AnalyzerStatus.OK.value
                 )
                 scope_memories = self._scope_memories.fetch(conn, scope)
                 cochange_pairs = self._cochange.fetch(conn, commit.files_changed)

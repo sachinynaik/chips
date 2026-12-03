@@ -4,10 +4,21 @@ import os
 from typing import Protocol, runtime_checkable
 
 from mcp.server.fastmcp import FastMCP
+from psycopg.errors import UndefinedColumn
 
 from chips.compiler.compressor import OllamaCompressor
 from chips.compiler.policy import PolicyLoader
-from chips.harvester.embedding import OllamaEmbedder
+from chips.harvester.embedding import (
+    TextEmbedder,
+    create_embedding_provider,
+    embedding_space_identity,
+)
+from chips.harvester.repository_scope import RepositoryScope, repository_scope_from_environment
+from chips.memory.embedding_readiness import (
+    EmbeddingSpaceNotReadyError,
+    require_complete_embedding_space,
+)
+from chips.memory.repository import MemoryRepository
 from chips.observability.tracing import configure_telemetry
 
 
@@ -41,17 +52,34 @@ def _get_conn():
     return psycopg.connect(os.environ["CHIPS_DB_URL"])
 
 
-def _get_embedder() -> OllamaEmbedder:
-    return OllamaEmbedder(
-        base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
-        model=os.getenv("OLLAMA_MODEL", "nomic-embed-text"),
-    )
+def _get_embedder() -> TextEmbedder:
+    return create_embedding_provider()
+
+
+def _require_embedding_provider_ready(conn_factory, embedder: TextEmbedder) -> None:
+    """Reject provider activation when it would hide active legacy memories."""
+    identity = embedding_space_identity(embedder)
+    if identity is None:
+        return
+    connection = conn_factory()
+    try:
+        try:
+            state = MemoryRepository(connection).embedding_corpus_state(identity)
+        except UndefinedColumn as error:
+            raise EmbeddingSpaceNotReadyError(
+                "embedding-space migration 030 is required before activating "
+                "this embedding provider"
+            ) from error
+        require_complete_embedding_space(state)
+    finally:
+        connection.close()
 
 
 def _get_compressor() -> OllamaCompressor:
     return OllamaCompressor(
         base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
         model=os.getenv("OLLAMA_COMPRESS_MODEL", "qwen2.5-coder:1.5b"),
+        use_llm=os.getenv("CHIPS_ENABLE_LLM_COMPRESSION", "").casefold() in {"1", "true", "yes"},
     )
 
 
@@ -65,6 +93,7 @@ def create_bus(
     embedder=None,
     compressor=None,
     policy_loader=None,
+    repository_scope: RepositoryScope | None = None,
 ) -> tuple[FastMCP, BusRegistry]:
     from chips.mcp.modules.brief import BriefModule
     from chips.mcp.modules.briefs import BriefsModule
@@ -89,6 +118,10 @@ def create_bus(
         compressor = _get_compressor()
     if policy_loader is None:
         policy_loader = _get_policy_loader()
+    if repository_scope is None:
+        repository_scope = repository_scope_from_environment()
+
+    _require_embedding_provider_ready(conn_factory, embedder)
 
     app = FastMCP("chips-cortex")
     registry = BusRegistry()
@@ -101,9 +134,10 @@ def create_bus(
         embedder=embedder,
         compressor=compressor,
         policy_loader=policy_loader,
+        repository_scope=repository_scope,
     ))
     registry.add(DiffsModule(conn_factory=conn_factory))
-    registry.add(HealthModule())
+    registry.add(HealthModule(conn_factory=conn_factory))
     registry.add(RuntimeModule())
     registry.add(WorkflowModule())
     registry.add(ContractsModule(conn_factory=conn_factory))

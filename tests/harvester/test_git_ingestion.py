@@ -1,8 +1,15 @@
-"""RED: git ingestion into DB tests."""
-import pytest
+"""Git ingestion into DB tests."""
+
+from uuid import UUID
+
 from chips.harvester.git_reader import CommitRecord
 from chips.harvester.ingestion import GitIngestion
-from chips.harvester.storage import PostgresHarvesterStore
+from chips.harvester.repository_scope import RepositoryScope
+from chips.harvester.storage import (
+    LegacyUnscopedHistoryError,
+    PostgresHarvesterStore,
+    RepositoryScopeCollisionError,
+)
 from chips.compiler.retrieval import retrieve_file_signals
 
 
@@ -14,6 +21,65 @@ def _make_commit(sha: str, files: list[str]) -> CommitRecord:
         message=f"commit {sha}",
         files_changed=files,
     )
+
+
+def test_scoped_raw_git_truth_persists_scope_and_rejects_cross_repository_sha(conn):
+    """Raw Git records are repository-scoped before compiler reads can use them."""
+    tenant_id = UUID("45ef1f5d-69c1-4c17-b64a-1172c15b0851")
+    scope = RepositoryScope.from_values(
+        repository_id="d5d71284-94aa-4a8c-93ac-d1677e797c39",
+        tenant_id=str(tenant_id),
+    )
+    other_scope = RepositoryScope.from_values(
+        repository_id="ee1fa2b2-e565-495b-b4db-9f8d02f08ae4",
+        tenant_id=str(tenant_id),
+    )
+    commit = _make_commit("scoped-raw-git-sha", ["src/safe.py"])
+
+    store = PostgresHarvesterStore(conn, repository_scope=scope)
+    store.append_git_commits([commit])
+    store.commit()
+
+    row = conn.execute(
+        "SELECT repository_id, tenant_id FROM cortex_git_commits WHERE sha = %s",
+        (commit.sha,),
+    ).fetchone()
+    assert row == (scope.repository_id, tenant_id)
+    assert store.files_for_commit_sources([commit.sha]) == {commit.sha: ["src/safe.py"]}
+
+    other_store = PostgresHarvesterStore(conn, repository_scope=other_scope)
+    assert other_store.files_for_commit_sources([commit.sha]) == {}
+    try:
+        other_store.append_git_commits([commit])
+    except RepositoryScopeCollisionError:
+        other_store.rollback()
+    else:
+        raise AssertionError("a SHA must not move between repository scopes")
+
+    persisted_scope = conn.execute(
+        "SELECT repository_id FROM cortex_git_commits WHERE sha = %s",
+        (commit.sha,),
+    ).fetchone()
+    assert persisted_scope == (scope.repository_id,)
+
+
+def test_scoped_harvest_over_unscoped_legacy_history_names_the_legacy_rows(conn):
+    """H5: a pre-scoping row is reported as legacy history, not another repository's SHA."""
+    commit = _make_commit("legacy-unscoped-sha", ["src/legacy.py"])
+    PostgresHarvesterStore(conn).append_git_commits([commit])
+    scope = RepositoryScope.from_values(
+        repository_id="3f0e8a51-2b7c-4c55-9d1e-6a4b2c8f7e10",
+        tenant_id=None,
+    )
+    store = PostgresHarvesterStore(conn, repository_scope=scope)
+
+    try:
+        store.append_git_commits([commit])
+    except LegacyUnscopedHistoryError as exc:
+        assert "predates repository scoping" in str(exc)
+        store.rollback()
+    else:
+        raise AssertionError("a scoped harvest must not adopt an unscoped legacy SHA")
 
 
 def test_ingest_commit_stored_in_db(conn):
@@ -70,6 +136,53 @@ def test_ingest_increments_cochange_frequency(conn):
         "OR (file_a = 'src/y.py' AND file_b = 'src/x.py')"
     ).fetchall()
     assert rows[0][0] == 2
+
+
+def _derived_sums(conn, file_a: str, file_b: str) -> tuple:
+    frequency = conn.execute(
+        "SELECT frequency FROM cortex_cochange_pairs "
+        "WHERE (file_a = %s AND file_b = %s) OR (file_a = %s AND file_b = %s)",
+        (file_a, file_b, file_b, file_a),
+    ).fetchone()
+    churn = conn.execute(
+        "SELECT churn_score FROM cortex_file_signals WHERE file_path = %s",
+        (file_a,),
+    ).fetchone()
+    snapshots = conn.execute(
+        "SELECT count(*) FROM cortex_file_signal_snapshots WHERE file_path = %s",
+        (file_a,),
+    ).fetchone()
+    return frequency[0], churn[0], snapshots[0]
+
+
+def test_reingesting_a_known_commit_does_not_double_count_derived_sums(conn):
+    """H6: replay re-reads commits already in truth; the sums must not grow."""
+    ingestion = GitIngestion(conn)
+    commit = _make_commit("h6-unscoped", ["src/h6_a.py", "src/h6_b.py"])
+
+    ingestion.ingest_commits([commit])
+    first = _derived_sums(conn, "src/h6_a.py", "src/h6_b.py")
+    ingestion.ingest_commits([commit])
+
+    assert first[0] == 1
+    assert _derived_sums(conn, "src/h6_a.py", "src/h6_b.py") == first
+
+
+def test_scoped_reingest_of_a_known_commit_does_not_double_count_derived_sums(conn):
+    """H6 on the scoped path, where the no-op DO UPDATE still returns the row."""
+    scope = RepositoryScope.from_values(
+        repository_id="6c0f7d8e-3b8b-4f0e-9a51-2d7f0f6a6b16",
+        tenant_id="45ef1f5d-69c1-4c17-b64a-1172c15b0851",
+    )
+    ingestion = GitIngestion(PostgresHarvesterStore(conn, repository_scope=scope))
+    commit = _make_commit("h6-scoped", ["src/h6_c.py", "src/h6_d.py"])
+
+    ingestion.ingest_commits([commit])
+    first = _derived_sums(conn, "src/h6_c.py", "src/h6_d.py")
+    ingestion.ingest_commits([commit])
+
+    assert first[0] == 1
+    assert _derived_sums(conn, "src/h6_c.py", "src/h6_d.py") == first
 
 
 def test_ingest_updates_file_signals(conn):
@@ -361,3 +474,72 @@ def test_all_derived_tables_are_rebuildable_from_git_commits(conn):
     assert rebuilt_pairs == original_pairs
     assert rebuilt_signals == original_signals
     assert rebuilt_snapshots == original_snapshots
+
+
+def test_rebuild_reproduces_as_of_commit_entropy_across_batch_boundaries(conn):
+    """Rebuild from truth matches incremental batches: snapshots are as of their commit."""
+    ingestion = GitIngestion(conn)
+    commits = [
+        CommitRecord(
+            sha="entropy101",
+            author="test",
+            committed_at="2026-05-12T12:00:00+00:00",
+            message="feat: first related change",
+            files_changed=["src/focal.py", "src/first_partner.py"],
+        ),
+        CommitRecord(
+            sha="entropy101b",
+            author="test",
+            committed_at="2026-05-12T13:00:00+00:00",
+            message="feat: first related change follow-up",
+            files_changed=["src/focal.py", "src/first_partner.py"],
+        ),
+        CommitRecord(
+            sha="entropy102",
+            author="test",
+            committed_at="2026-05-13T12:00:00+00:00",
+            message="feat: second related change",
+            files_changed=["src/focal.py", "src/second_partner.py"],
+        ),
+        CommitRecord(
+            sha="entropy102b",
+            author="test",
+            committed_at="2026-05-13T13:00:00+00:00",
+            message="feat: second related change follow-up",
+            files_changed=["src/focal.py", "src/second_partner.py"],
+        ),
+    ]
+
+    # Two incremental batches; truth does not record where they split.
+    ingestion.ingest_commits(commits[:2])
+    ingestion.ingest_commits(commits[2:])
+    snapshot_query = """
+        SELECT basis_sha, file_path, churn_score, cochange_entropy, fragility
+        FROM cortex_file_signal_snapshots
+        WHERE basis_sha LIKE 'entropy10%%'
+        ORDER BY basis_sha, file_path
+    """
+    signal_query = """
+        SELECT file_path, churn_score, cochange_entropy
+        FROM cortex_file_signals
+        WHERE file_path IN ('src/focal.py', 'src/first_partner.py', 'src/second_partner.py')
+        ORDER BY file_path
+    """
+    incremental_snapshots = conn.execute(snapshot_query).fetchall()
+    incremental_signals = conn.execute(signal_query).fetchall()
+    focal_entropy = {
+        row[0]: row[3] for row in incremental_snapshots if row[1] == "src/focal.py"
+    }
+
+    GitIngestion(PostgresHarvesterStore(conn)).rebuild_derived_from_truth()
+
+    # H7: each snapshot is as of its own commit (pairs reach support 2 only at
+    # the "b" commits), so one rebuild batch reproduces the two batches exactly.
+    assert focal_entropy == {
+        "entropy101": 0.0,
+        "entropy101b": 0.0,
+        "entropy102": 0.0,
+        "entropy102b": 1.0,
+    }
+    assert conn.execute(snapshot_query).fetchall() == incremental_snapshots
+    assert conn.execute(signal_query).fetchall() == incremental_signals

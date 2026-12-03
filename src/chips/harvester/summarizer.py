@@ -90,7 +90,7 @@ class DiffSummarizer:
             high = [f for f in enrichment.security_findings if f.get("severity") == "HIGH"]
             sample = high[:3] if high else enrichment.security_findings[:3]
             ids = ", ".join(f"{f.get('test_id','?')} {f.get('message','')[:60]}" for f in sample)
-            label = f"HIGH-severity " if high else ""
+            label = "HIGH-severity " if high else ""
             parts.append(f"Bandit {label}security findings: {ids}")
 
         if enrichment.dead_code_findings:

@@ -15,7 +15,7 @@ except ImportError:  # pragma: no cover
 
 def export_brief_history(rows: list[dict[str, Any]], db_path: str | Path) -> int:
     """Export brief-history rows into a local DuckDB table for offline analysis."""
-    if not _DUCKDB_AVAILABLE:  # pragma: no cover
+    if not _DUCKDB_AVAILABLE or duckdb is None:  # pragma: no cover
         raise RuntimeError("duckdb is not installed")
 
     conn = duckdb.connect(str(db_path))

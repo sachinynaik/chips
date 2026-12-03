@@ -4,14 +4,14 @@ from datetime import datetime, timezone
 import psycopg
 
 from chips.compiler.retrieval import _fragility_inputs, _fragility_score
-from chips.harvester.storage import HarvesterStore, PostgresHarvesterStore
+from chips.harvester.storage import HarvesterTestContextStore, PostgresHarvesterStore
 from chips.harvester.assay import assay_signal
 from chips.harvester.defect_corpus import estimate_defect_density
 from chips.harvester.yield_score import compute_yield_score
 
 
 def get_test_context(
-    conn: psycopg.Connection | HarvesterStore,
+    conn: psycopg.Connection | HarvesterTestContextStore,
     scope: str | None = None,
     limit: int = 20,
     tenant_id: str | None = None,
@@ -42,8 +42,10 @@ def get_test_context(
     }
 
 
-def _as_harvester_store(conn: psycopg.Connection | HarvesterStore) -> HarvesterStore:
-    if isinstance(conn, PostgresHarvesterStore) or hasattr(type(conn), "test_file_signals"):
+def _as_harvester_store(
+    conn: psycopg.Connection | HarvesterTestContextStore,
+) -> HarvesterTestContextStore:
+    if isinstance(conn, HarvesterTestContextStore):
         return conn
     return PostgresHarvesterStore(conn)
 

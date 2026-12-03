@@ -86,6 +86,12 @@ def test_embed_uses_configured_timeout():
     assert float(captured["timeout"]) == 90.0
 
 
+def test_embedder_exposes_configured_timeout_for_daemon_lease_validation():
+    embedder = OllamaEmbedder(base_url="http://localhost:11434", model="m", timeout=90.0)
+
+    assert embedder.timeout_seconds == 90.0
+
+
 def test_embed_batch_uses_configured_timeout():
     spy, captured = _capture_client_timeout()
     with spy, patch("httpx.Client.post", return_value=_mock_response([[0.1], [0.2]])):

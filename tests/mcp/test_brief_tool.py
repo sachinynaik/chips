@@ -1,19 +1,37 @@
 from __future__ import annotations
 
+from chips.compiler.brief_proof import AgentBriefProof
+
 import pytest
 from unittest.mock import MagicMock, patch
 
-from chips.compiler.models import ContextBrief, RetrievedItems, SourceStatus
+from chips.compiler.models import ContextBrief, EvidenceBundle, RetrievedItems, SourceStatus
+from chips.compiler.file_selection import FileSelection, FileSelectionOrigin, SelectedFile
 
 
 _TENANT = "aaaaaaaa-0000-0000-0000-000000000001"
 
 
+@pytest.fixture(autouse=True)
+def _verified_source_fixture():
+    # Serializer tests use synthetic briefs; proof behavior has dedicated Git tests.
+    from chips.compiler.agent_brief import context_brief_to_agent_projection
+
+    with patch(
+        "chips.mcp.modules.brief.prove_agent_brief",
+        side_effect=lambda brief, root: AgentBriefProof(
+            "verified", context_brief_to_agent_projection(brief),
+        ),
+    ):
+        yield
+
+
 def _fake_brief(task: str, tenant_id: str | None = None) -> ContextBrief:
     import uuid
     from datetime import datetime, timezone
+    brief_id = uuid.uuid4()
     return ContextBrief(
-        brief_id=uuid.uuid4(),
+        brief_id=brief_id,
         task=task,
         scope=None,
         generated_at=datetime.now(timezone.utc),
@@ -31,7 +49,32 @@ def _fake_brief(task: str, tenant_id: str | None = None) -> ContextBrief:
                 status="not_configured", detail="no files provided to build()"
             ),
         },
+        file_selection=FileSelection(
+            origin=FileSelectionOrigin.INFERRED,
+            repository_id=uuid.UUID("81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa"),
+            candidate_limit=30,
+            items=(SelectedFile(path="src/auth.py", source_commit_ids=("sha-auth",)),),
+        ),
+        evidence_bundle=EvidenceBundle(bundle_id=brief_id),
     )
+
+
+def test_unverified_brief_exposes_no_claims():
+    with (
+        patch("chips.mcp.server._get_embedder", return_value=MagicMock()),
+        patch("chips.mcp.server._get_conn", return_value=MagicMock()),
+        patch("chips.mcp.server.BriefBuilder") as builder_cls,
+        patch("chips.mcp.modules.brief.prove_agent_brief",
+              return_value=AgentBriefProof("unavailable", None, [], ["missing source"])),
+    ):
+        builder_cls.return_value.build_and_log.return_value = _fake_brief("fix crash")
+        from chips.mcp.server import get_context_brief
+        result = get_context_brief(task="fix crash")
+    assert result["status"] == "unavailable"
+    assert result["issues"] == ["missing source"]
+    assert "agent_brief" not in result
+    assert "compressed_context" not in result
+    assert "hard_constraints" not in result
 
 
 def test_get_context_brief_tool_exists():
@@ -51,11 +94,22 @@ def test_get_context_brief_returns_dict_with_expected_keys():
         from chips.mcp.server import get_context_brief
         result = get_context_brief(task="fix crash")
 
-    assert result["task"] == "fix crash"
-    assert result["task_kind"] == "bugfix"
-    assert result["compressed_context"] == "context summary"
+    assert result["agent_brief"]["task"] == "fix crash"
+    assert result["agent_brief"]["task_kind"] == "bugfix"
+    assert "compressed_context" not in result
     assert "brief_id" in result
     assert "latency_ms" in result
+    assert result["agent_brief"]["file_selection"] == {
+        "origin": "inferred",
+        "repository_id": "81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa",
+        "candidate_limit": 30,
+        "items": [{"path": "src/auth.py", "source_commit_ids": ["sha-auth"]}],
+        "rejected_candidate_count": 0,
+    }
+    assert result["status"] == "verified"
+    assert result["agent_brief"]["task"] == "fix crash"
+    assert len(result["agent_brief_sha256"]) == 64
+    assert "source_proof_issues" not in result
 
 
 def test_get_context_brief_passes_scope_to_builder():
@@ -71,7 +125,27 @@ def test_get_context_brief_passes_scope_to_builder():
         get_context_brief(task="add feature", scope="payments")
 
     mock_cls.return_value.build_and_log.assert_called_once_with(
-        "add feature", scope="payments", files=None, tenant_id=None
+        "add feature", scope="payments", files=None, tenant_id=None,
+        include_compressed_context=False,
+    )
+
+
+def test_get_context_brief_threads_configured_repository_scope(monkeypatch):
+    monkeypatch.setenv("CHIPS_REPOSITORY_ID", "81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa")
+    brief = _fake_brief("inspect")
+
+    with (
+        patch("chips.mcp.server._get_embedder", return_value=MagicMock()),
+        patch("chips.mcp.server._get_conn", return_value=MagicMock()),
+        patch("chips.mcp.server.BriefBuilder") as builder_cls,
+    ):
+        builder_cls.return_value.build_and_log.return_value = brief
+        from chips.mcp.server import get_context_brief
+
+        get_context_brief(task="inspect")
+
+    assert str(builder_cls.call_args.kwargs["repository_scope"].repository_id) == (
+        "81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa"
     )
 
 
@@ -90,9 +164,11 @@ def test_get_context_brief_threads_tenant_id_to_builder():
         result = get_context_brief(task="fix crash", tenant_id=_TENANT)
 
     mock_cls.return_value.build_and_log.assert_called_once_with(
-        "fix crash", scope=None, files=None, tenant_id=_TENANT
+        "fix crash", scope=None, files=None, tenant_id=_TENANT,
+        include_compressed_context=False,
     )
-    assert result["tenant_id"] == _TENANT
+    assert result["status"] == "verified"
+    assert "tenant_id" not in result
 
 
 def test_get_context_brief_raises_when_require_tenant_set_and_none_passed(monkeypatch):
@@ -144,10 +220,10 @@ def test_get_context_brief_data_sources_shape_matches_contract():
         from chips.mcp.server import get_context_brief
         result = get_context_brief(task="fix crash")
 
-    assert "data_sources" in result
-    for key, source in result["data_sources"].items():
-        assert set(source.keys()) == {"status", "detail", "checked_at"}, (
-            f"data_sources[{key!r}] has unexpected keys: {set(source.keys())}"
+    assert "data_sources" not in result
+    for key, source in result["agent_brief"]["data_sources"].items():
+        assert set(source.keys()) == {"status", "detail"}, (
+            f"agent_brief.data_sources[{key!r}] has unexpected keys: {set(source.keys())}"
         )
         assert isinstance(source["status"], str)
         assert isinstance(source["detail"], str)
@@ -166,9 +242,9 @@ def test_get_context_brief_data_sources_known_keys_present():
         from chips.mcp.server import get_context_brief
         result = get_context_brief(task="fix crash")
 
-    assert "runtime" in result["data_sources"]
-    assert "workflow" in result["data_sources"]
-    assert "file_signals" in result["data_sources"]
+    assert "runtime" in result["agent_brief"]["data_sources"]
+    assert "workflow" in result["agent_brief"]["data_sources"]
+    assert "file_signals" in result["agent_brief"]["data_sources"]
 
 
 def test_get_context_brief_data_sources_status_vocabulary():
@@ -185,7 +261,7 @@ def test_get_context_brief_data_sources_status_vocabulary():
         from chips.mcp.server import get_context_brief
         result = get_context_brief(task="fix crash")
 
-    for key, source in result["data_sources"].items():
+    for key, source in result["agent_brief"]["data_sources"].items():
         assert source["status"] in valid_statuses, (
             f"data_sources[{key!r}].status={source['status']!r} not in vocabulary"
         )

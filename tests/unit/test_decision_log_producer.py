@@ -83,6 +83,14 @@ def test_build_and_log_builds_then_records_once():
     ):
         out = builder.build_and_log("t", scope="auth", files=["f.py"], tenant_id="x")
 
-    m_build.assert_called_once_with("t", scope="auth", files=["f.py"], tenant_id="x")
+    m_build.assert_called_once_with(
+        "t",
+        scope="auth",
+        files=["f.py"],
+        tenant_id="x",
+        repo_root=None,
+        allow_live_probes=True,
+        include_compressed_context=True,
+    )
     m_record.assert_called_once_with(builder._conn, fake, files=["f.py"])
     assert out is fake

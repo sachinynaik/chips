@@ -1,10 +1,18 @@
 from __future__ import annotations
 
 from chips.harvester.defect_corpus import estimate_defect_density, high_precision_defect_sql
+from chips.harvester.enrichment.models import AnalyzerStatus
 
 
 class DefectPredictor:
     """Fetch prior evidence-backed defect history for touched files."""
+
+    def __init__(self) -> None:
+        self._last_status = AnalyzerStatus.SKIPPED.value
+
+    @property
+    def last_status(self) -> str:
+        return self._last_status
 
     def predict(
         self,
@@ -22,9 +30,11 @@ class DefectPredictor:
             "revert_introduced_count": 0,
             "revert_introduced_commits": [],
         }
+        self._last_status = AnalyzerStatus.SKIPPED.value
         if conn is None or not files_changed:
             return {**base, "reason": "insufficient_history"}
 
+        self._last_status = AnalyzerStatus.OK.value
         predicate = high_precision_defect_sql("d")
         history_count = conn.execute(
             f"""

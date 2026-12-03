@@ -41,6 +41,48 @@ def test_retire_constraint_delegates_to_tool():
     fn.assert_called_once()
 
 
+def test_supersede_constraint_delegates_to_tool():
+    predecessor_id = str(uuid.uuid4())
+    replacement_id = str(uuid.uuid4())
+    with patch(
+        "chips.mcp.modules.constraints._supersede_constraint",
+        return_value={"status": "ok", "supersession_id": str(uuid.uuid4())},
+    ) as fn:
+        _make_module().supersede_constraint(
+            superseded_constraint_id=predecessor_id,
+            replacement_constraint_id=replacement_id,
+            source_ref="review:123",
+            tenant_id="tenant-x",
+        )
+    fn.assert_called_once()
+
+
+def test_get_retire_suggestions_delegates_to_tool():
+    with patch(
+        "chips.mcp.modules.constraints._get_retire_suggestions",
+        return_value={"status": "ok", "suggestions": []},
+    ) as fn:
+        _make_module().get_retire_suggestions(
+            tenant_id="tenant-x",
+            verifier_status="good",
+        )
+    fn.assert_called_once()
+
+
+def test_review_retire_suggestion_delegates_to_tool():
+    sid = str(uuid.uuid4())
+    with patch(
+        "chips.mcp.modules.constraints._review_retire_suggestion",
+        return_value={"status": "ok", "suggestion_id": sid, "reviewed": True},
+    ) as fn:
+        _make_module().review_retire_suggestion(
+            suggestion_id=sid,
+            resolution="retired",
+            tenant_id="tenant-x",
+        )
+    fn.assert_called_once()
+
+
 def test_constraints_module_closes_connection_on_success():
     conn = MagicMock()
     from chips.mcp.modules.constraints import ConstraintsModule
@@ -73,3 +115,5 @@ def test_constraints_module_registers_tools():
     assert "get_constraints" in tools
     assert "add_constraint" in tools
     assert "retire_constraint" in tools
+    assert "get_retire_suggestions" in tools
+    assert "review_retire_suggestion" in tools

@@ -1,5 +1,10 @@
+from chips.compiler.brief_proof import AgentBriefProof
 """RED: BriefModule tests."""
 from unittest.mock import MagicMock, patch
+import pytest
+
+from chips.compiler.file_selection import FileSelection, FileSelectionOrigin, SelectedFile
+from chips.harvester.repository_scope import RepositoryScope
 
 
 def _make_module():
@@ -16,8 +21,63 @@ def test_brief_module_name():
     assert _make_module().name == "brief"
 
 
+def test_file_selection_wire_is_lossless_and_json_safe():
+    from uuid import UUID
+
+    from chips.mcp.modules.brief import file_selection_to_wire
+
+    wire = file_selection_to_wire(
+        FileSelection(
+            origin=FileSelectionOrigin.INFERRED,
+            repository_id=UUID("81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa"),
+            candidate_limit=30,
+            items=(SelectedFile(path="src/auth.py", source_commit_ids=("sha-auth",)),),
+        )
+    )
+
+    assert wire == {
+        "origin": "inferred",
+        "repository_id": "81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa",
+        "candidate_limit": 30,
+        "items": [{"path": "src/auth.py", "source_commit_ids": ["sha-auth"]}],
+        "rejected_candidate_count": 0,
+    }
+
+
+def test_brief_module_threads_repository_scope_to_builder():
+    scope = RepositoryScope.from_values(
+        repository_id="81d0ad2c-cc75-4a20-bf17-cf6f1e7d22aa",
+        tenant_id=None,
+    )
+    module = _make_module()
+    module._repository_scope = scope
+    fake_brief = MagicMock()
+    fake_brief.brief_id = MagicMock()
+    fake_brief.task = "inspect"
+    fake_brief.task_kind = "inspection"
+    fake_brief.scope = None
+    fake_brief.tenant_id = None
+    fake_brief.generated_at = MagicMock(isoformat=lambda: "2026-09-14T00:00:00+00:00")
+    fake_brief.latency_ms = 0
+    fake_brief.hard_constraints = []
+    fake_brief.compressed_context = ""
+    fake_brief.schema_version = 1
+    fake_brief.data_sources = {}
+    fake_brief.ranked_signals = []
+    fake_brief.retrieved.memories = []
+    fake_brief.forbidden_edits = []
+    fake_brief.allowed_edits = []
+    fake_brief.file_selection = FileSelection(FileSelectionOrigin.UNAVAILABLE, None, None, ())
+    fake_brief.evidence_bundle = None
+
+    with patch("chips.mcp.modules.brief.BriefBuilder") as builder_cls:
+        builder_cls.return_value.build_and_log.return_value = fake_brief
+        module.get_context_brief("inspect")
+
+    assert builder_cls.call_args.kwargs["repository_scope"] == scope
+
+
 def test_get_context_brief_builds_and_returns_dict():
-    from chips.mcp.modules.brief import BriefModule
     from unittest.mock import MagicMock
     import uuid
     from datetime import datetime, timezone
@@ -44,16 +104,49 @@ def test_get_context_brief_builds_and_returns_dict():
         module = _make_module()
         result = module.get_context_brief(task="fix login", scope="auth")
 
-    assert result["task"] == "fix login"
-    assert result["scope"] == "auth"
+    assert result["status"] == "unavailable"
     assert "brief_id" in result
-    assert "hard_constraints" in result
-    assert "compressed_context" in result
-    assert "ranked_signals" in result
+    assert "hard_constraints" not in result
+    assert "compressed_context" not in result
+    assert "ranked_signals" not in result
+
+
+def test_get_context_brief_uses_the_shared_agent_projection_serializer():
+    fake_brief = MagicMock()
+    fake_brief.brief_id = MagicMock()
+    fake_brief.task = "fix login"
+    fake_brief.task_kind = "bugfix"
+    fake_brief.scope = "auth"
+    fake_brief.tenant_id = None
+    fake_brief.generated_at = MagicMock(isoformat=lambda: "2026-09-17T00:00:00+00:00")
+    fake_brief.latency_ms = 0
+    fake_brief.hard_constraints = []
+    fake_brief.compressed_context = "legacy"
+    fake_brief.schema_version = 1
+    fake_brief.ranked_signals = []
+    fake_brief.retrieved.memories = []
+    fake_brief.forbidden_edits = []
+    fake_brief.allowed_edits = []
+    fake_brief.data_sources = {}
+    fake_brief.file_selection = FileSelection(FileSelectionOrigin.UNAVAILABLE, None, None, ())
+    fake_brief.evidence_bundle = None
+
+    with (
+        patch("chips.mcp.modules.brief.BriefBuilder") as builder_cls,
+        patch(
+            "chips.mcp.modules.brief.prove_agent_brief",
+            return_value=AgentBriefProof("verified", {"schema_version": 1, "evidence": []}),
+        ) as serializer,
+    ):
+        builder_cls.return_value.build_and_log.return_value = fake_brief
+        result = _make_module().get_context_brief("fix login", scope="auth")
+
+    assert result["agent_brief"] == {"schema_version": 1, "evidence": []}
+    assert result["status"] == "verified"
+    assert serializer.call_args.args[0] is fake_brief
 
 
 def test_get_context_brief_passes_task_and_scope_to_builder():
-    from chips.mcp.modules.brief import BriefModule
     import uuid
     from datetime import datetime, timezone
 
@@ -72,7 +165,8 @@ def test_get_context_brief_passes_task_and_scope_to_builder():
         module.get_context_brief(task="add feature X", scope="payments")
 
     mock_builder.build_and_log.assert_called_once_with(
-        "add feature X", scope="payments", files=None, tenant_id=None
+        "add feature X", scope="payments", files=None, tenant_id=None,
+        include_compressed_context=False,
     )
 
 
@@ -100,7 +194,8 @@ def test_get_context_brief_threads_tenant_id_to_builder():
         module.get_context_brief(task="fix crash", scope="auth", tenant_id=_TENANT)
 
     mock_builder.build_and_log.assert_called_once_with(
-        "fix crash", scope="auth", files=None, tenant_id=_TENANT
+        "fix crash", scope="auth", files=None, tenant_id=_TENANT,
+        include_compressed_context=False,
     )
 
 
@@ -127,7 +222,10 @@ def test_get_context_brief_serializes_data_sources_to_dict():
     fake_brief.data_sources = {
         "runtime": SourceStatus(status="not_configured"),
         "workflow": SourceStatus(status="error", detail="refused"),
-        "file_signals": SourceStatus(status="available"),
+        "file_signals": SourceStatus(
+            status="not_provided",
+            detail="no caller-supplied files or inferred candidates",
+        ),
     }
 
     with patch("chips.mcp.modules.brief.BriefBuilder") as mock_builder_cls:
@@ -136,10 +234,9 @@ def test_get_context_brief_serializes_data_sources_to_dict():
         mock_builder_cls.return_value = mock_builder
         result = _make_module().get_context_brief(task="fix crash")
 
-    assert "data_sources" in result
-    assert result["data_sources"]["runtime"] == {"status": "not_configured", "detail": "", "checked_at": None}
-    assert result["data_sources"]["workflow"] == {"status": "error", "detail": "refused", "checked_at": None}
-    assert result["data_sources"]["file_signals"] == {"status": "available", "detail": "", "checked_at": None}
+    assert result["status"] == "unavailable"
+    assert "data_sources" not in result
+    assert "agent_brief" not in result
 
 
 def test_get_context_brief_serializes_evidence_bundle_with_fragility_finding():
@@ -183,8 +280,6 @@ def test_get_context_brief_serializes_evidence_bundle_with_fragility_finding():
         mock_builder_cls.return_value = mock_builder
         result = _make_module().get_context_brief(task="fix crash", scope="auth")
 
-    assert result["evidence_bundle"]["bundle_id"] == str(fake_brief.evidence_bundle.bundle_id)
-    assert result["evidence_bundle"]["constraints"] == []
-    assert result["evidence_bundle"]["evidence"][0]["evidence_id"] == "find:abc123def456"
-    assert result["evidence_bundle"]["evidence"][0]["kind"] == "finding"
-    assert "Fragility" in result["evidence_bundle"]["evidence"][0]["text"]
+    assert result["status"] == "unavailable"
+    assert "evidence_bundle" not in result
+    assert "Fragility" not in str(result)

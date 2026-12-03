@@ -179,6 +179,7 @@ def retrieve_structural(
     token_budget: int = 2000,
     hop_depth: int = 2,
     bodies: bool = True,
+    base_path: Path | None = None,
 ) -> list[dict]:
     """Return structural context for the given files within the token budget.
 
@@ -188,6 +189,9 @@ def retrieve_structural(
     ``bodies`` (signature-map spike): when ``False``, render each symbol's
     signature instead of its full body — same selection, far fewer tokens, no
     extra parse cost. Default ``True`` preserves the existing behaviour exactly.
+
+    ``base_path`` resolves relative input paths for reading only. Returned file
+    labels and evidence IDs preserve the caller's repository-relative paths.
 
     Returns a list of dicts suitable for creating SoftContextItems:
         {"item_id": str, "text": str, "kind": str, "file": str, "callees": list[str]}
@@ -199,6 +203,8 @@ def retrieve_structural(
     all_symbols: dict[str, StructuralSymbol] = {}
     for fp in file_paths:
         path = Path(fp)
+        if base_path is not None and not path.is_absolute():
+            path = base_path / path
         if not path.exists():
             continue
         ext = path.suffix.lower()
@@ -246,6 +252,9 @@ def retrieve_structural(
         results.append({
             "item_id": f"struct:{normalize_path(sym.file_path)}:{sym.name}",
             "text": f"[{sym.kind}] {sym.name} ({posix_basename(sym.file_path)}:{sym.start_line})\n{rendered}",
+            "source_quote": sym.body_text if bodies else rendered,
+            "start_line": sym.start_line,
+            "end_line": sym.end_line,
             "kind": sym.kind,
             "file": sym.file_path,
             "callees": sym.callees,

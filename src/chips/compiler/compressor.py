@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 
 import httpx
 
@@ -39,6 +40,7 @@ class OllamaCompressor:
         max_items: int = 20,
         tiktoken_encoding: str = _DEFAULT_TIKTOKEN_ENCODING,
         timeout: float = 120.0,
+        use_llm: bool = False,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._model = model
@@ -51,11 +53,12 @@ class OllamaCompressor:
         # generous so the compressor produces a real summary instead of silently
         # falling back to raw item text. Override per call site if needed.
         self._timeout = timeout
+        self._use_llm = use_llm
 
     def compress(
         self,
         hard_constraints: list[str],
-        soft_items: list[str | SoftContextItem],
+        soft_items: Sequence[str | SoftContextItem],
         task: str,
     ) -> str:
         compressed, _ = self.compress_with_trace(hard_constraints, soft_items, task)
@@ -64,7 +67,7 @@ class OllamaCompressor:
     def compress_with_trace(
         self,
         hard_constraints: list[str],
-        soft_items: list[str | SoftContextItem],
+        soft_items: Sequence[str | SoftContextItem],
         task: str,
     ) -> tuple[str, dict[str, list[str]]]:
         normalized = self._normalize_items(soft_items)
@@ -89,7 +92,7 @@ class OllamaCompressor:
         }
 
     def _normalize_items(
-        self, items: list[str | SoftContextItem]
+        self, items: Sequence[str | SoftContextItem]
     ) -> list[SoftContextItem]:
         normalized: list[SoftContextItem] = []
         for index, item in enumerate(items):
@@ -170,10 +173,12 @@ class OllamaCompressor:
         self, items: list[str | SoftContextItem]
     ) -> list[str | SoftContextItem]:
         normalized = self._normalize_items(items)
-        kept = self._trim_soft_items(normalized)
+        kept_items = self._trim_soft_items(normalized)
         if items and isinstance(items[0], SoftContextItem):
-            return kept
-        kept_by_id = {item.item_id for item in kept}
+            result: list[str | SoftContextItem] = []
+            result.extend(kept_items)
+            return result
+        kept_by_id = {item.item_id for item in kept_items}
         return [
             original
             for index, original in enumerate(items)
@@ -182,6 +187,8 @@ class OllamaCompressor:
 
     def _compress_soft(self, soft_items: list[SoftContextItem], task: str) -> str:
         trimmed = self._trim_soft_items(soft_items)
+        if not self._use_llm:
+            return "\n".join(item.text for item in trimmed)
         prompt = self._build_prompt(task, trimmed)
         try:
             with httpx.Client(timeout=self._timeout) as client:

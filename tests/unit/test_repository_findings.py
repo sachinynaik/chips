@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
+from psycopg import sql as psycopg_sql
 
 from chips.memory.models import MemoryRecord, MemoryType
 from chips.memory.repository import MemoryRepository
@@ -123,8 +124,20 @@ def test_get_selects_structured_findings_column():
 
     repo.get(uuid.uuid4())
 
-    sql = conn.execute.call_args[0][0]
-    assert "structured_findings" in sql
+    query = conn.execute.call_args[0][0]
+    assert "structured_findings" in str(query)
+
+
+def test_get_uses_composed_sql_and_binds_memory_id():
+    repo, conn = _make_repo()
+    conn.execute.return_value.fetchone.return_value = None
+    memory_id = uuid.uuid4()
+
+    repo.get(memory_id)
+
+    query, params = conn.execute.call_args[0]
+    assert isinstance(query, psycopg_sql.Composed)
+    assert params == (memory_id,)
 
 
 def test_get_returns_record_with_structured_findings():
@@ -160,8 +173,19 @@ def test_list_by_scope_selects_structured_findings():
 
     repo.list_by_scope("auth")
 
-    sql = conn.execute.call_args[0][0]
-    assert "structured_findings" in sql
+    query = conn.execute.call_args[0][0]
+    assert "structured_findings" in str(query)
+
+
+def test_list_by_scope_uses_composed_sql_and_binds_scope():
+    repo, conn = _make_repo()
+    conn.execute.return_value.fetchall.return_value = []
+
+    repo.list_by_scope("auth")
+
+    query, params = conn.execute.call_args[0]
+    assert isinstance(query, psycopg_sql.Composed)
+    assert params == ("auth",)
 
 
 # ---------------------------------------------------------------------------
@@ -174,8 +198,25 @@ def test_semantic_search_selects_structured_findings():
 
     repo.semantic_search(query_embedding=[0.1] * 4, limit=5)
 
-    sql = conn.execute.call_args[0][0]
-    assert "structured_findings" in sql
+    query = conn.execute.call_args[0][0]
+    assert "structured_findings" in str(query)
+
+
+def test_semantic_search_uses_composed_sql_and_preserves_parameter_order():
+    repo, conn = _make_repo()
+    conn.execute.return_value.fetchall.return_value = []
+    embedding = [0.1] * 4
+
+    repo.semantic_search(
+        query_embedding=embedding,
+        limit=5,
+        scope="auth",
+        tenant_id=_TENANT,
+    )
+
+    query, params = conn.execute.call_args[0]
+    assert isinstance(query, psycopg_sql.Composed)
+    assert params == ("auth", _TENANT, embedding, 5)
 
 
 # ---------------------------------------------------------------------------
@@ -249,49 +290,62 @@ _TENANT = "bbbbbbbb-0000-0000-0000-000000000001"
 def test_semantic_search_includes_tenant_filter_when_given():
     repo, conn = _make_repo()
     conn.execute.return_value.fetchall.return_value = []
-    repo.semantic_search(query_embedding=[0.1] * 4, limit=5, tenant_id=_TENANT)
-    sql, params = conn.execute.call_args[0]
-    assert "tenant_id = %s" in sql
-    assert _TENANT in params
+    embedding = [0.1] * 4
+    repo.semantic_search(query_embedding=embedding, limit=5, tenant_id=_TENANT)
+    query, params = conn.execute.call_args[0]
+    assert isinstance(query, psycopg_sql.Composed)
+    assert "tenant_id = %s" in str(query)
+    assert params == (_TENANT, embedding, 5)
 
 
 def test_semantic_search_omits_tenant_filter_when_none():
     repo, conn = _make_repo()
     conn.execute.return_value.fetchall.return_value = []
-    repo.semantic_search(query_embedding=[0.1] * 4, limit=5, tenant_id=None)
-    sql, _ = conn.execute.call_args[0]
-    assert "tenant_id = %s" not in sql
+    embedding = [0.1] * 4
+    repo.semantic_search(query_embedding=embedding, limit=5, tenant_id=None)
+    query, params = conn.execute.call_args[0]
+    assert isinstance(query, psycopg_sql.Composed)
+    assert "tenant_id = %s" not in str(query)
+    assert params == (embedding, 5)
 
 
 def test_list_by_scope_includes_tenant_filter_when_given():
     repo, conn = _make_repo()
     conn.execute.return_value.fetchall.return_value = []
     repo.list_by_scope("auth", tenant_id=_TENANT)
-    sql, params = conn.execute.call_args[0]
-    assert "tenant_id = %s" in sql
-    assert _TENANT in params
+    query, params = conn.execute.call_args[0]
+    assert isinstance(query, psycopg_sql.Composed)
+    assert "tenant_id = %s" in str(query)
+    assert params == ("auth", _TENANT)
 
 
 def test_list_by_scope_omits_tenant_filter_when_none():
     repo, conn = _make_repo()
     conn.execute.return_value.fetchall.return_value = []
     repo.list_by_scope("auth", tenant_id=None)
-    sql, _ = conn.execute.call_args[0]
-    assert "tenant_id = %s" not in sql
+    query, params = conn.execute.call_args[0]
+    assert isinstance(query, psycopg_sql.Composed)
+    assert "tenant_id = %s" not in str(query)
+    assert params == ("auth",)
 
 
 def test_get_includes_tenant_filter_when_given():
     repo, conn = _make_repo()
     conn.execute.return_value.fetchone.return_value = None
-    repo.get(uuid.uuid4(), tenant_id=_TENANT)
-    sql, params = conn.execute.call_args[0]
-    assert "tenant_id = %s" in sql
-    assert _TENANT in params
+    memory_id = uuid.uuid4()
+    repo.get(memory_id, tenant_id=_TENANT)
+    query, params = conn.execute.call_args[0]
+    assert isinstance(query, psycopg_sql.Composed)
+    assert "tenant_id = %s" in str(query)
+    assert params == (memory_id, _TENANT)
 
 
 def test_get_omits_tenant_filter_when_none():
     repo, conn = _make_repo()
     conn.execute.return_value.fetchone.return_value = None
-    repo.get(uuid.uuid4(), tenant_id=None)
-    sql, _ = conn.execute.call_args[0]
-    assert "tenant_id = %s" not in sql
+    memory_id = uuid.uuid4()
+    repo.get(memory_id, tenant_id=None)
+    query, params = conn.execute.call_args[0]
+    assert isinstance(query, psycopg_sql.Composed)
+    assert "tenant_id = %s" not in str(query)
+    assert params == (memory_id,)

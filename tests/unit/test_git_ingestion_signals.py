@@ -33,7 +33,7 @@ def test_upsert_file_signals_persists_generated_kind_and_snapshot():
 
     with patch("chips.harvester.ingestion.GitReader._compute_file_signals", return_value=[signal]):
         with patch.object(GitIngestion, "_compute_stored_cochange_entropy", return_value=0.0):
-            ingestion._upsert_file_signals([_commit("abc123", [signal.file_path])])
+            ingestion._upsert_file_signals([_commit("abc123", [signal.file_path])], {})
 
     store.upsert_file_signal.assert_called_once_with(
         file_path=signal.file_path,
@@ -62,7 +62,7 @@ def test_snapshot_marks_missing_defect_history_until_v1_2():
 
     with patch("chips.harvester.ingestion.GitReader._compute_file_signals", return_value=[signal]):
         with patch.object(GitIngestion, "_compute_stored_cochange_entropy", return_value=0.6):
-            ingestion._upsert_file_signals([_commit("def456", [signal.file_path])])
+            ingestion._upsert_file_signals([_commit("def456", [signal.file_path])], {})
 
     snapshot_kwargs = store.snapshot_file_signal.call_args.kwargs
     assert snapshot_kwargs["fragility"] == 0.61

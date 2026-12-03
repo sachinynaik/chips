@@ -12,9 +12,11 @@ Kept out of ``builder.py`` deliberately — the orchestrator is already over-cen
 """
 from __future__ import annotations
 
+import json
 from uuid import UUID
 
 from chips.compiler.evidence import is_evidence_id, make_evidence_id
+from chips.compiler.constraints import render_constraint
 from chips.compiler.evidence_pointer import (
     EvidencePointer,
     NonIdentityCitationError,
@@ -63,11 +65,18 @@ def _soft_evidence_id(item: SoftContextItem) -> str | None:
 
 
 def _constraint_item(c: Constraint) -> EvidenceItem:
-    refs: dict = {}
+    refs: dict = {"rendered_text": render_constraint(c)}
     if c.source_kind:
         refs["source_kind"] = c.source_kind
     if c.source_ref:
         refs["source_ref"] = c.source_ref
+    if c.source_kind == "git_span" and c.source_ref:
+        try:
+            span = json.loads(c.source_ref)
+        except (TypeError, ValueError):
+            span = None
+        if isinstance(span, dict):
+            refs["evidence_refs"] = [{**span, "quote": c.text}]
     return EvidenceItem(
         evidence_id=make_evidence_id("con", str(c.id)),
         kind="constraint",
@@ -107,6 +116,7 @@ def assemble_evidence_bundle(
                 label=_label(item.text),
                 text=item.text,
                 weight=item.score,
+                refs=dict(item.refs),
             )
         )
     return EvidenceBundle(

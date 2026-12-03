@@ -1,6 +1,9 @@
 # ADR-009 — CodeGraph as Real-Time Structural Graph (Spike)
 
-**Status:** SPIKE RUN 2026-07-06/07 — **VERDICT: REJECT for gate use; advisory use OK
+**Status (2026-11-30):** PROVISIONALLY AMENDED — CodeGraph 1.6.6 is chips' only
+code-structure graph (count check on every build, call edges advisory, Graphify docs-only);
+final after R3/R4 re-run. See "Amendment 2026-11-30" at the end.
+**Previous status:** SPIKE RUN 2026-07-06/07 — **VERDICT: REJECT for gate use; advisory use OK
 (owner verdict, 2026-07-07, recorded as amendment A14).** Graphify remains the operating
 tool; the proposed code/docs partition is NOT adopted. Results: R1 TRIPWIRE 96/100 · R2
 14/15 · R3 PASS (p95 4.23s, 0 unreported staleness) · R4 recall 1.0000 PASS / edge
@@ -93,3 +96,26 @@ extend — the overrun report is also an owner decision point, not an automatic 
 Graphify remains sole structural tool; the freshness gap it leaves is re-recorded as an
 open problem (candidate mitigations: scheduled regenerate tightening, or a different
 incremental indexer — new ADR either way).
+
+## Amendment 2026-11-30 — re-spike on CodeGraph 1.6.6 (PROVISIONAL verdict)
+
+**Owner ruling (Sachin, 2026-11-30, relayed by root-claude):** the re-spike verdict is
+approved **provisionally**. It supersedes the 2026-07-07 REJECT for structural use, not for
+the Signoff gate.
+
+- **CodeGraph is chips' only code-structure graph.** Every build runs the node/edge count
+  check (the Signature A detector for the silent partial-index flake); a build that fails
+  it is not used.
+- **Call edges are advisory.** They may point an agent somewhere; they are never served as
+  a proved fact.
+- **Graphify is for docs only** (docs and architecture artifacts), not code structure.
+- **The verdict becomes final only after R3 (watcher staleness) and R4 (call-edge
+  precision) are re-run** on 1.6.6 and pass the locked rubric above.
+
+**Re-spike evidence (CodeGraph 1.6.6, isolated install, on spacemate_staec and
+spacemate_chat_system):** R1 100/100 on both repos (staec TypeScript edits; chat Python,
+TypeScript and Dart); R2 5/5 identical on both; 0 count-check flags in 212 builds (the old
+~1.4% flake rate would predict about 3, p ≈ 5%). R3–R6 were not re-run, so the watcher
+staleness signature and call-edge precision are untested on 1.6.6. Report:
+`ADR-009-RESPIKE-2026-11-30.md` in the spike workspace and the owner's plans folder (not in
+this repository).

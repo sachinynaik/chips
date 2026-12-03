@@ -1,5 +1,4 @@
 """RED: MCP /context/memory tool tests."""
-import pytest
 from chips.memory.repository import MemoryRepository, MemoryRecord, MemoryType
 from chips.mcp.tools.memory import search_memory
 

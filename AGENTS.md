@@ -3,6 +3,20 @@
 ## Project Structure & Module Organization
 Core code lives under `src/chips/` and is split by responsibility: `compiler/` builds briefs and policies, `harvester/` ingests and enriches repository signals, `memory/` stores findings, and `mcp/` exposes the MCP server and tool modules. Tests mirror that structure under `tests/` with focused suites such as `tests/compiler/`, `tests/harvester/`, `tests/mcp/`, `tests/memory/`, and `tests/unit/`. Database migrations live in `migrations/versions/`. Architecture notes and product docs live in `docs/`.
 
+## CodeGraph Boundary
+CodeGraph is an optional Windows-local structural index at `.codegraph-win/`.
+It supplements, rather than replaces, the existing G2S2 layers.
+
+- Use CodeGraph only for static call paths, route/framework edges, and impact
+  analysis after a narrow literal search.
+- Use Graphify for repository communities and high-level topology, Semble for
+  semantic retrieval, and Serena as the LSP/source authority for symbol
+  confirmation, diagnostics, and edits.
+- Do not run `codegraph install`, change telemetry, or treat CodeGraph output
+  as proof of dynamic registration, runtime behavior, test coverage, or policy.
+- On Windows, set `CODEGRAPH_DIR=.codegraph-win`; do not share this index with
+  WSL. The generated directory must remain ignored and never be committed.
+
 ## Build, Test, and Development Commands
 Use Python 3.13 and `uv`.
 

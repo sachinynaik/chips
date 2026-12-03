@@ -51,3 +51,37 @@ def test_fetch_no_headers_when_no_context():
         mock_run.return_value = MagicMock(returncode=0, stdout=raw)
         _, headers = _fetcher().fetch("abc123")
     assert headers == []
+
+
+def test_last_status_defaults_to_skipped():
+    assert _fetcher().last_status == "skipped"
+
+
+def test_last_status_ok_after_success():
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=0, stdout=SAMPLE_DIFF)
+        fetcher = _fetcher()
+        fetcher.fetch("abc123")
+    assert fetcher.last_status == "ok"
+
+
+def test_last_status_failed_on_nonzero_returncode():
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=1, stdout="")
+        fetcher = _fetcher()
+        fetcher.fetch("bad_sha")
+    assert fetcher.last_status == "failed"
+
+
+def test_last_status_not_installed_on_missing_git():
+    fetcher = _fetcher()
+    with patch("subprocess.run", side_effect=FileNotFoundError):
+        fetcher.fetch("abc123")
+    assert fetcher.last_status == "not_installed"
+
+
+def test_last_status_failed_on_generic_exception():
+    fetcher = _fetcher()
+    with patch("subprocess.run", side_effect=RuntimeError("boom")):
+        fetcher.fetch("abc123")
+    assert fetcher.last_status == "failed"

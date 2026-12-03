@@ -1,9 +1,9 @@
 """Run alembic migrations against a target database without editing alembic.ini.
 
-alembic.ini keeps a checked-in placeholder `sqlalchemy.url`; migrations/env.py has
-no environment-variable override. This builds the Config in memory and overrides
-the URL there, mirroring the pattern scripts/test-in-wsl-docker.sh already uses
-for the test harness's Postgres.
+alembic.ini keeps a checked-in placeholder `sqlalchemy.url`. This builds the Config
+in memory and sets the URL there; an explicitly set URL always wins in
+migrations/env.py (environment URLs only replace the placeholder; see
+chips.ops.migration_url).
 """
 
 from __future__ import annotations

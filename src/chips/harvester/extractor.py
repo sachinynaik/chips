@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections import Counter
 
 from chips.compiler.classifier import TaskKind, classify_task
-from chips.harvester.enrichment.models import EnrichmentResult
 from chips.harvester.enrichment.pipeline import EnrichmentPipeline
 from chips.harvester.findings import extract_findings
 from chips.harvester.git_reader import CommitRecord

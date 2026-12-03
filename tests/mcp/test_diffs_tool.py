@@ -1,7 +1,4 @@
 """RED: get_diffs_for_scope integration tests."""
-from datetime import datetime, timezone
-
-import pytest
 
 from chips.harvester.git_ingestion import GitIngestion
 from chips.harvester.git_reader import CommitRecord

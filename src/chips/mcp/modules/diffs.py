@@ -21,6 +21,9 @@ class DiffsModule:
         tenant_id: str | None = None,
     ) -> dict:
         """Return recent commits and co-change pairs filtered by scope and tenant."""
+        from chips.tenant import require_tenant
+
+        require_tenant(tenant_id)
         conn = self._conn_factory()
         try:
             return _get_diffs_for_scope(conn, scope=scope, limit=limit, tenant_id=tenant_id)

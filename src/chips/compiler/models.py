@@ -5,6 +5,8 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
+from chips.compiler.file_selection import FileSelection, FileSelectionOrigin
+
 
 @dataclass
 class RankedSignal:
@@ -26,7 +28,7 @@ class RetrievedItems:
 
 @dataclass
 class SourceStatus:
-    status: Literal["not_configured", "available", "unavailable", "error"]
+    status: Literal["not_provided", "not_configured", "available", "unavailable", "error"]
     detail: str = ""
     checked_at: datetime | None = None
 
@@ -37,6 +39,7 @@ class SoftContextItem:
     category: Literal["memory", "diff", "finding", "file", "structural", "generic"]
     text: str
     score: float = 0.0
+    refs: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -59,6 +62,14 @@ class ContextBrief:
     forbidden_edits: list[str] = field(default_factory=list)
     allowed_edits: list[str] = field(default_factory=list)
     governor_decision: dict = field(default_factory=dict)
+    file_selection: FileSelection = field(
+        default_factory=lambda: FileSelection(
+            origin=FileSelectionOrigin.UNAVAILABLE,
+            repository_id=None,
+            candidate_limit=None,
+            items=(),
+        )
+    )
     # Phase 1 (§B/§I.5): typed, stable-ID projection of this brief's signals. A
     # re-derivable projection — not persisted to cortex_briefs (no §H column).
     evidence_bundle: "EvidenceBundle | None" = None
@@ -146,6 +157,7 @@ class ConstraintCandidate:
     scope: str | None
     proposed_kind: ConstraintKind = "known_issue"
     proposed_target: dict = field(default_factory=dict)
+    source_brief_outcome_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -164,6 +176,8 @@ class QueuedConstraintCandidate:
     promoted_constraint_id: UUID | None = None
     created_at: datetime | None = None
     reviewed_at: datetime | None = None
+    source_verifier_outcome: dict | None = None
+    source_brief_outcome_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -184,6 +198,23 @@ class Constraint:
     target: dict = field(default_factory=dict)
     status: str = "active"
     created_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class QueuedConstraintRetireSuggestion:
+    id: UUID
+    tenant_id: str | None
+    constraint_id: UUID
+    source_brief_outcome_id: UUID
+    source_brief_id: UUID
+    accepted_hypothesis_id: str | None = None
+    status: str = "pending"
+    created_at: datetime | None = None
+    reviewed_at: datetime | None = None
+    constraint_kind: ConstraintKind | None = None
+    constraint_text: str | None = None
+    constraint_target: dict = field(default_factory=dict)
+    source_verifier_outcome: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -211,3 +242,59 @@ class DecisionLogEntry:
     downstream_success: dict | None = None
     composite_reward: float | None = None
     created_at: datetime | None = None
+
+
+BriefReviewVerdict = Literal["useful", "needs_revision", "unsafe"]
+
+
+@dataclass(frozen=True)
+class BriefReview:
+    """An advisory quality review of a compiled brief.
+
+    Reviews are intentionally separate from verifier outcomes and constraints.
+    They may guide future retrieval evaluation, but cannot accept/reject a
+    change or mutate policy by themselves.
+    """
+
+    brief_id: UUID
+    reviewer: str
+    verdict: BriefReviewVerdict
+    relevance: int
+    completeness: int
+    clarity: int
+    constraint_safety: int
+    cited_evidence_ids: tuple[str, ...] = ()
+    findings: tuple[str, ...] = ()
+    note: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.reviewer.strip():
+            raise ValueError("reviewer must not be empty")
+        if self.verdict not in {"useful", "needs_revision", "unsafe"}:
+            raise ValueError(f"unsupported review verdict: {self.verdict!r}")
+        for field_name, value in (
+            ("relevance", self.relevance),
+            ("completeness", self.completeness),
+            ("clarity", self.clarity),
+            ("constraint_safety", self.constraint_safety),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 5:
+                raise ValueError(f"{field_name} must be an integer from 1 to 5")
+        if any(not evidence_id.strip() for evidence_id in self.cited_evidence_ids):
+            raise ValueError("cited evidence IDs must not be empty")
+        if len(set(self.cited_evidence_ids)) != len(self.cited_evidence_ids):
+            raise ValueError("cited evidence IDs must be unique")
+        if any(not finding.strip() for finding in self.findings):
+            raise ValueError("findings must not contain empty values")
+        if self.verdict != "useful" and not self.findings:
+            raise ValueError("non-useful reviews must explain their findings")
+
+    @property
+    def quality_score(self) -> float:
+        """Arithmetic mean for display only; never an execution verdict."""
+        return (
+            self.relevance
+            + self.completeness
+            + self.clarity
+            + self.constraint_safety
+        ) / 4

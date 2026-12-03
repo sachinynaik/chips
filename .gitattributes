@@ -1,2 +1,12 @@
 # Shell scripts must stay LF so they run under bash/WSL regardless of core.autocrlf.
 *.sh text eol=lf
+
+# Source, test, configuration, and fixture text must be platform-independent.
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.jsonl text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+.gitignore text eol=lf

@@ -31,10 +31,10 @@ _FAKE_OUTCOME_ID = str(uuid.uuid4())
 # ---------------------------------------------------------------------------
 
 def _conn_no_idem(brief_tenant: str | None = None, outcome_id: str | None = None):
-    """Two execute calls: brief existence check + INSERT RETURNING."""
+    """Two execute calls by default: brief existence check + INSERT RETURNING."""
     conn = MagicMock()
     brief_mock = MagicMock()
-    brief_mock.fetchone.return_value = (brief_tenant,)
+    brief_mock.fetchone.return_value = (brief_tenant, [])
     insert_mock = MagicMock()
     insert_mock.fetchone.return_value = (outcome_id or _FAKE_OUTCOME_ID,)
     conn.execute.side_effect = [brief_mock, insert_mock]
@@ -45,7 +45,7 @@ def _conn_with_idem_miss(brief_tenant: str | None = None):
     """Three calls: brief check + idempotency SELECT (miss) + INSERT."""
     conn = MagicMock()
     brief_mock = MagicMock()
-    brief_mock.fetchone.return_value = (brief_tenant,)
+    brief_mock.fetchone.return_value = (brief_tenant, [])
     idem_mock = MagicMock()
     idem_mock.fetchone.return_value = None  # no existing row
     insert_mock = MagicMock()
@@ -58,9 +58,18 @@ def _conn_with_idem_hit(existing_id: str, brief_tenant: str | None = None):
     """Two calls: brief check + idempotency SELECT (hit) → early return."""
     conn = MagicMock()
     brief_mock = MagicMock()
-    brief_mock.fetchone.return_value = (brief_tenant,)
+    brief_mock.fetchone.return_value = (brief_tenant, [])
     idem_mock = MagicMock()
-    idem_mock.fetchone.return_value = (existing_id,)
+    idem_mock.fetchone.return_value = (
+        existing_id,
+        brief_tenant,
+        "accepted",
+        None,
+        None,
+        [],
+        None,
+        None,
+    )
     conn.execute.side_effect = [brief_mock, idem_mock]
     return conn
 
@@ -77,7 +86,7 @@ def _conn_tenant_mismatch(stored: str):
     """Brief found with stored tenant that won't match the caller's tenant."""
     conn = MagicMock()
     m = MagicMock()
-    m.fetchone.return_value = (stored,)
+    m.fetchone.return_value = (stored, [])
     conn.execute.return_value = m
     return conn
 
@@ -92,7 +101,13 @@ class TestAcceptedOutcomeValues:
     def test_outcome_value_type_is_literal(self):
         import typing
         args = typing.get_args(OutcomeValue)
-        assert set(args) == {"accepted", "rejected", "ignored"}
+        assert set(args) == {
+            "accepted",
+            "rejected",
+            "ignored",
+            "inconclusive",
+            "verification_unavailable",
+        }
 
     @pytest.mark.parametrize("outcome", ["accepted", "rejected", "ignored"])
     def test_valid_outcome_accepted(self, outcome):

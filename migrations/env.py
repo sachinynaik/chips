@@ -1,9 +1,10 @@
 from logging.config import fileConfig
 
-from sqlalchemy import engine_from_config
+from sqlalchemy import create_engine
 from sqlalchemy import pool
 
 from alembic import context
+from chips.ops.migration_url import resolve_migration_url
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -38,7 +39,12 @@ def run_migrations_offline() -> None:
     script output.
 
     """
-    url = config.get_main_option("sqlalchemy.url")
+    configured_url = config.attributes.get("chips_test_database_url") or config.get_main_option(
+        "sqlalchemy.url"
+    )
+    if configured_url is None:
+        raise RuntimeError("Alembic sqlalchemy.url must be configured")
+    url = resolve_migration_url(configured_url)
     context.configure(
         url=url,
         target_metadata=target_metadata,
@@ -57,9 +63,13 @@ def run_migrations_online() -> None:
     and associate a connection with the context.
 
     """
-    connectable = engine_from_config(
-        config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
+    configured_url = config.attributes.get("chips_test_database_url") or config.get_main_option(
+        "sqlalchemy.url"
+    )
+    if configured_url is None:
+        raise RuntimeError("Alembic sqlalchemy.url must be configured")
+    connectable = create_engine(
+        resolve_migration_url(configured_url),
         poolclass=pool.NullPool,
     )
 

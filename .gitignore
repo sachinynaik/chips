@@ -12,11 +12,17 @@ wheels/
 # Claude Code session data
 .claude/
 
+# Local agent relay notes and task handoffs.
+.agents/
+
 # Serena LSP cache (project.yml is committed; cache is not)
 .serena/cache/
 
 # Graphify generated output
 graphify-out/
+
+# Windows-local CodeGraph index. Keep separate from any WSL index.
+.codegraph-win/
 
 # Serena project memories (machine-generated per session)
 .serena/memories/

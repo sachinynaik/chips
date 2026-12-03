@@ -47,13 +47,20 @@ class HypothesesModule:
         scope: str | None = None,
         status: str = "pending",
         tenant_id: str | None = None,
+        verifier_status: str | None = None,
     ) -> dict:
         from chips.tenant import require_tenant
 
         require_tenant(tenant_id)
         conn = self._conn_factory()
         try:
-            return _get_constraint_candidates(conn, scope=scope, status=status, tenant_id=tenant_id)
+            return _get_constraint_candidates(
+                conn,
+                scope=scope,
+                status=status,
+                tenant_id=tenant_id,
+                verifier_status=verifier_status,
+            )
         finally:
             conn.close()
 

@@ -77,3 +77,20 @@ def test_bodyless_saves_tokens_on_same_selection(sample_file):
     # render differs) — otherwise the comparison is apples-to-oranges.
     assert {i["item_id"] for i in full} == {i["item_id"] for i in sig}
     assert sum(len(i["text"]) for i in sig) < sum(len(i["text"]) for i in full)
+
+
+def test_base_path_reads_relative_file_without_leaking_absolute_location(tmp_path):
+    source_dir = tmp_path / "src"
+    source_dir.mkdir(exist_ok=True)
+    (source_dir / "auth.py").write_text(_SAMPLE, encoding="utf-8")
+
+    items = retrieve_structural(
+        ["src/auth.py"],
+        base_path=tmp_path,
+        token_budget=100_000,
+        bodies=False,
+    )
+
+    assert items
+    assert all(item["file"] == "src/auth.py" for item in items)
+    assert all(item["item_id"].startswith("struct:src/auth.py:") for item in items)

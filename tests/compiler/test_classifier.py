@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import pytest
-
 from chips.compiler.classifier import TaskKind, classify_task
 
 

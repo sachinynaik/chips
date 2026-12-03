@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-import uuid
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -40,6 +39,68 @@ def test_build_sets_task_kind(conn):
     assert brief.task_kind == "bugfix"
 
 
+def test_build_passes_replay_root_to_structural_retrieval(conn, tmp_path):
+    with patch("chips.compiler.builder.retrieve_structural", return_value=[]) as structural:
+        BriefBuilder(conn, _make_embedder(), _make_compressor()).build(
+            "fix the login crash",
+            files=["src/auth.py"],
+            repo_root=tmp_path,
+        )
+
+    # With no code-shaped term, task words are tried; when none names a real
+    # symbol, the unanchored first-declarations fallback must still run.
+    assert structural.call_count == 2
+    assert structural.call_args_list[0] == call(
+        ["src/auth.py"], base_path=tmp_path, anchor_names=["fix", "the", "login", "crash"],
+    )
+    assert structural.call_args_list[-1] == call(["src/auth.py"], base_path=tmp_path)
+
+
+def test_build_tries_code_shaped_task_symbols_then_falls_back(conn, tmp_path):
+    with patch("chips.compiler.builder.retrieve_structural", return_value=[]) as structural:
+        BriefBuilder(conn, _make_embedder(), _make_compressor()).build(
+            "fix the crash in authenticate_user",
+            files=["src/auth.py"],
+            repo_root=tmp_path,
+        )
+
+    assert structural.call_count == 2
+    # A code-shaped task symbol is tried first; when it names no real symbol,
+    # the unanchored first-declarations fallback must still run.
+    assert structural.call_args_list[0] == call(
+        ["src/auth.py"], base_path=tmp_path, anchor_names=["authenticate_user"],
+    )
+    assert structural.call_args_list[-1] == call(["src/auth.py"], base_path=tmp_path)
+
+
+def test_clean_revision_is_checked_once_per_file_set(conn, tmp_path):
+    """A3: explicit files and structural retrieval share one clean-revision check."""
+    item = {"item_id": "struct:src/auth.py:login", "text": "def login(): ...", "file": "src/auth.py",
+            "start_line": 1, "end_line": 1, "source_quote": "def login(): ...", "kind": "function",
+            "callees": []}
+    with patch("chips.compiler.builder.retrieve_structural", return_value=[item]), patch(
+        "chips.compiler.builder.current_clean_revision", return_value="b" * 40,
+    ) as clean:
+        BriefBuilder(conn, _make_embedder(), _make_compressor()).build(
+            "fix login", files=["src/auth.py"], repo_root=tmp_path,
+        )
+
+    assert clean.call_count == 1
+
+
+def test_identical_memories_from_different_rows_are_one_evidence_item(conn):
+    """S2: the same source fact stored twice must not appear twice."""
+    memory = {"type": "decision", "content": "Use per-item proof", "source": "git",
+              "evidence_refs": [], "scope": None, "confidence": 0.9}
+    rows = [{**memory, "id": "11111111-1111-1111-1111-111111111111", "score": 0.8},
+            {**memory, "id": "22222222-2222-2222-2222-222222222222", "score": 0.7}]
+    with patch("chips.compiler.builder.retrieve_memories", return_value=rows):
+        brief = BriefBuilder(conn, _make_embedder(), _make_compressor()).build("adopt per-item proof")
+
+    memory_items = [e for e in brief.evidence_bundle.evidence if e.kind == "memory"]
+    assert len(memory_items) == 1
+
+
 def test_build_records_latency(conn):
     builder = BriefBuilder(conn, _make_embedder(), _make_compressor())
     brief = builder.build("refactor the auth module")
@@ -72,9 +133,6 @@ def test_build_with_scope(conn):
 
 
 # ── Diffs evidence fusion ─────────────────────────────────────────────────────
-
-from unittest.mock import patch
-
 
 def _fake_diff(sha="abc123"):
     return {
@@ -166,6 +224,33 @@ def test_build_threads_tenant_id_to_retrieve_file_signals(conn):
     assert kwargs.get("tenant_id") == _TENANT
 
 
+def test_build_includes_related_tests_from_selected_files(conn):
+    with patch(
+        "chips.compiler.builder.retrieve_related_tests",
+        return_value=["tests/test_auth.py"],
+    ) as related_tests:
+        brief = BriefBuilder(conn, _make_embedder(), _make_compressor()).build(
+            "fix auth", files=["src/auth.py"], tenant_id=_TENANT
+        )
+
+    assert brief.retrieved.tests == ["tests/test_auth.py"]
+    related_tests.assert_called_once_with(
+        conn, ["src/auth.py"], tenant_id=_TENANT
+    )
+
+
+def test_build_marks_related_tests_not_provided_without_selected_files(conn):
+    with patch("chips.compiler.builder.retrieve_related_tests") as related_tests:
+        brief = BriefBuilder(conn, _make_embedder(), _make_compressor()).build("fix auth")
+
+    assert brief.retrieved.tests == []
+    assert brief.data_sources["related_tests"] == SourceStatus(
+        status="not_provided",
+        detail="no selected files for test association",
+    )
+    related_tests.assert_not_called()
+
+
 def test_build_persists_tenant_id_to_db(conn):
     builder = BriefBuilder(conn, _make_embedder(), _make_compressor())
     brief = builder.build("fix crash", tenant_id=_TENANT)
@@ -184,7 +269,6 @@ def test_build_tenant_id_none_by_default(conn):
 
 
 def test_build_raises_when_require_tenant_set_and_none_passed(conn, monkeypatch):
-    import pytest
     monkeypatch.setenv("CHIPS_REQUIRE_TENANT_ID", "1")
     with pytest.raises(ValueError, match="CHIPS_REQUIRE_TENANT_ID"):
         BriefBuilder(conn, _make_embedder(), _make_compressor()).build("fix crash")

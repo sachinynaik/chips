@@ -14,19 +14,25 @@ def _mock_ollama(text: str = "summary") -> MagicMock:
     return resp
 
 
-def _make(soft_char_budget: int = 4000, num_predict: int = 200) -> OllamaCompressor:
+def _make(
+    soft_char_budget: int = 4000,
+    num_predict: int = 200,
+    *,
+    use_llm: bool = False,
+) -> OllamaCompressor:
     return OllamaCompressor(
         base_url="http://localhost:11434",
         model="qwen2.5-coder:1.5b",
         soft_char_budget=soft_char_budget,
         num_predict=num_predict,
+        use_llm=use_llm,
     )
 
 
 # ── Budget trimming ──────────────────────────────────────────────────────────
 
 def test_trim_to_budget_keeps_first_items_when_over_budget():
-    comp = _make(soft_char_budget=50)
+    comp = _make(soft_char_budget=50, use_llm=True)
     items = ["a" * 30, "b" * 30, "c" * 30]  # each ~34 chars including bullet
     trimmed = comp._trim_to_budget(items)
     assert len(trimmed) < len(items)
@@ -48,7 +54,7 @@ def test_trim_to_budget_always_keeps_at_least_one_item():
 
 
 def test_compress_soft_sends_only_trimmed_items_to_ollama():
-    comp = _make(soft_char_budget=50)
+    comp = _make(soft_char_budget=50, use_llm=True)
     # 3 items, each 30 chars — only first fits within budget
     items = ["a" * 30, "b" * 30, "c" * 30]
     captured = {}
@@ -68,7 +74,7 @@ def test_compress_soft_sends_only_trimmed_items_to_ollama():
 # ── num_predict cap ──────────────────────────────────────────────────────────
 
 def test_compress_includes_num_predict_in_ollama_request():
-    comp = _make(num_predict=150)
+    comp = _make(num_predict=150, use_llm=True)
     captured = {}
 
     def fake_post(url, json=None, **kwargs):
@@ -84,7 +90,7 @@ def test_compress_includes_num_predict_in_ollama_request():
 # ── Fallback also trims ──────────────────────────────────────────────────────
 
 def test_fallback_on_ollama_error_uses_trimmed_items():
-    comp = _make(soft_char_budget=50)
+    comp = _make(soft_char_budget=50, use_llm=True)
     items = ["a" * 30, "b" * 30, "c" * 30]
 
     with patch("httpx.Client.post", side_effect=Exception("refused")):

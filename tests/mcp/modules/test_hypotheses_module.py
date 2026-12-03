@@ -34,6 +34,25 @@ def test_get_constraint_candidates_delegates_to_tool():
     fn.assert_called_once()
 
 
+def test_get_constraint_candidates_forwards_verifier_status():
+    payload = {"status": "ok", "candidates": []}
+    with patch("chips.mcp.modules.hypotheses._get_constraint_candidates", return_value=payload) as fn:
+        result = _make_module().get_constraint_candidates(
+            scope="checkout",
+            tenant_id="t1",
+            verifier_status="bad",
+        )
+
+    assert result == payload
+    fn.assert_called_once_with(
+        fn.call_args.args[0],
+        scope="checkout",
+        status="pending",
+        tenant_id="t1",
+        verifier_status="bad",
+    )
+
+
 def test_review_constraint_candidate_delegates_to_tool():
     payload = {"status": "ok", "reviewed": True}
     cid = str(uuid4())

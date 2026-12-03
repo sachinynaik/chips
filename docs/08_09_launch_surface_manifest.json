@@ -1,0 +1,480 @@
+{
+  "manifest_version": "2",
+  "generated_on": "2026-09-12",
+  "authorities": [
+    "docs/08_09_usefulness_completion_goal.md",
+    "docs/08_09_usefulness_readiness_audit.md",
+    "docs/08_09_deferred_capability_trigger_log.md",
+    "docs/08_08_launch_readiness_completion_plan.md",
+    "docs/08_08_launch_readiness_execution_board.md",
+    "docs/implementation_tracking.md",
+    "docs/known_limitations.md",
+    "docs/08_08_launch_readiness_plan_critique.md"
+  ],
+  "launch_surface": {
+    "included_capabilities": [
+      {
+        "id": "launch_truth_authority",
+        "label": "Launch truth authority and bounded launch posture",
+        "program": "A",
+        "layers": ["L0"],
+        "status": "in_progress",
+        "fallback_mode": "manual",
+        "proof_artifacts": [
+          "docs/08_08_launch_readiness_completion_plan.md",
+          "docs/08_08_launch_readiness_execution_board.md",
+          "docs/implementation_tracking.md",
+          "docs/known_limitations.md"
+        ]
+      },
+      {
+        "id": "anti_regression_operator_control",
+        "label": "Manual anti-regression control with verifier-aware review surfaces",
+        "program": "B",
+        "layers": ["L1", "L4"],
+        "status": "in_progress",
+        "fallback_mode": "manual",
+        "proof_artifacts": [
+          "docs/implementation_tracking.md",
+          "docs/known_limitations.md",
+          "src/chips/mcp/tools/hypotheses.py",
+          "src/chips/mcp/tools/constraints.py"
+        ]
+      },
+      {
+        "id": "harvester_truth_status_surface",
+        "label": "Operator-visible harvester freshness and run-state surface",
+        "program": "C",
+        "layers": ["L2"],
+        "status": "in_progress",
+        "fallback_mode": "shadow",
+        "proof_artifacts": [
+          "src/chips/harvester/health.py",
+          "src/chips/harvester/recovery_controller.py",
+          "src/chips/mcp/tools/health.py",
+          "docs/08_09_harvester_lifecycle_contract.md",
+          "docs/implementation_tracking.md",
+          "docs/known_limitations.md"
+        ]
+      },
+      {
+        "id": "launch_telemetry_foundation",
+        "label": "Decision-log and telemetry foundation for launch operations",
+        "program": "D",
+        "layers": ["L3"],
+        "status": "in_progress",
+        "fallback_mode": "manual",
+        "proof_artifacts": [
+          "docs/02_06_execution_ledger.md",
+          "docs/02_06_observability_analysis_architecture.md",
+          "docs/implementation_tracking.md"
+        ]
+      }
+    ],
+    "excluded_target_only": [
+      {
+        "id": "l7_gate_enforcement",
+        "label": "DRC/Signoff gate enforcement path",
+        "status": "blocked",
+        "fallback_mode": "deferred_non_launch",
+        "proof_artifacts": [
+          "docs/08_08_launch_readiness_completion_plan.md",
+          "docs/design_docs/05_07/chips-track2-p0-partial-population-decision-table.md"
+        ]
+      },
+      {
+        "id": "online_learning_and_bandits",
+        "label": "Online learning, mastery math, and bandit optimization",
+        "status": "blocked",
+        "fallback_mode": "deferred_non_launch",
+        "proof_artifacts": [
+          "docs/02_06_execution_ledger.md",
+          "docs/08_08_launch_readiness_completion_plan.md"
+        ]
+      },
+      {
+        "id": "multi_repo_single_db_harvesting",
+        "label": "Multi-repo harvesting in a single shared database",
+        "status": "deferred",
+        "fallback_mode": "deferred_non_launch",
+        "proof_artifacts": [
+          "docs/known_limitations.md",
+          "src/chips/harvester/storage.py"
+        ]
+      },
+      {
+        "id": "custom_launch_ui",
+        "label": "Custom CHIPS UI beyond Grafana/operator docs",
+        "status": "deferred",
+        "fallback_mode": "deferred_non_launch",
+        "proof_artifacts": [
+          "docs/02_06_observability_analysis_architecture.md",
+          "docs/08_08_launch_readiness_plan_critique.md"
+        ]
+      }
+    ],
+    "launch_gates": [
+      {
+        "gate": "A",
+        "label": "core brief determinism and traceability",
+        "status": "in_progress",
+        "proof_artifacts": [
+          "docs/08_08_launch_readiness_completion_plan.md",
+          "docs/implementation_tracking.md"
+        ]
+      },
+      {
+        "gate": "B",
+        "label": "anti-regression loop does not reinforce or retire incorrectly",
+        "status": "in_progress",
+        "proof_artifacts": [
+          "docs/implementation_tracking.md",
+          "docs/known_limitations.md",
+          "src/chips/mcp/tools/hypotheses.py",
+          "src/chips/mcp/tools/constraints.py"
+        ]
+      },
+      {
+        "gate": "C",
+        "label": "harvester truth/replay/freshness is operator-visible and recoverable",
+        "status": "in_progress",
+        "proof_artifacts": [
+          "src/chips/harvester/health.py",
+          "src/chips/harvester/recovery_controller.py",
+          "src/chips/mcp/tools/health.py",
+          "docs/08_09_harvester_lifecycle_contract.md",
+          "docs/known_limitations.md"
+        ]
+      },
+      {
+        "gate": "D",
+        "label": "verifier/assay path is real enough to justify reliability claims",
+        "status": "in_progress",
+        "proof_artifacts": [
+          "docs/08_08_launch_readiness_completion_plan.md",
+          "src/chips/harvester/assay.py",
+          "src/chips/verifier/verifier.py"
+        ]
+      },
+      {
+        "gate": "E",
+        "label": "tenancy/auth boundaries are proven across state-changing paths",
+        "status": "deferred",
+        "fallback_mode": "deferred_non_launch",
+        "proof_artifacts": [
+          "docs/08_09_usefulness_completion_goal.md",
+          "docs/08_08_launch_readiness_completion_plan.md",
+          "docs/known_limitations.md"
+        ]
+      },
+      {
+        "gate": "F",
+        "label": "MCP/operator surfaces expose degraded/live/stale state clearly",
+        "status": "in_progress",
+        "proof_artifacts": [
+          "src/chips/mcp/tools/health.py",
+          "src/chips/mcp/tools/hypotheses.py",
+          "src/chips/mcp/tools/constraints.py"
+        ]
+      },
+      {
+        "gate": "G",
+        "label": "telemetry and decision logs are usable, not decorative",
+        "status": "in_progress",
+        "proof_artifacts": [
+          "docs/02_06_execution_ledger.md",
+          "src/chips/compiler/decision_log_repository.py",
+          "src/chips/observability/openinference.py"
+        ]
+      },
+      {
+        "gate": "H",
+        "label": "runtime bootstrap/repair/rollback is documented and tested",
+        "status": "planned",
+        "proof_artifacts": [
+          "docs/08_08_launch_readiness_completion_plan.md",
+          "docs/08_08_launch_readiness_execution_board.md"
+        ]
+      },
+      {
+        "gate": "I",
+        "label": "packaging/support/release process is executable by someone other than the implementer",
+        "status": "planned",
+        "proof_artifacts": [
+          "docs/08_08_launch_readiness_completion_plan.md",
+          "docs/08_08_launch_readiness_execution_board.md"
+        ]
+      }
+    ]
+  },
+  "capability_readiness_matrix": [
+    {
+      "capability_id": "launch_truth_authority",
+      "program": "A",
+      "owner": "launch_truth",
+      "implementation_artifacts": [
+        "docs/08_09_launch_surface_manifest.json",
+        "docs/08_08_launch_readiness_completion_plan.md",
+        "docs/08_08_launch_readiness_execution_board.md"
+      ],
+      "dependencies": [
+        "authority-doc synchronization"
+      ],
+      "fallback_mode": "manual",
+      "test_proof": "tests/unit/test_launch_surface_manifest.py",
+      "operator_proof": "launch authority is visible in repo docs without relying on oral history",
+      "status": "in_progress"
+    },
+    {
+      "capability_id": "anti_regression_operator_control",
+      "program": "B",
+      "owner": "runtime_safety",
+      "implementation_artifacts": [
+        "src/chips/mcp/tools/hypotheses.py",
+        "src/chips/mcp/tools/constraints.py",
+        "src/chips/mcp/tools/review_queue.py"
+      ],
+      "dependencies": [
+        "accepted-hypothesis authority",
+        "verifier-linked review surfaces"
+      ],
+      "fallback_mode": "manual",
+      "test_proof": "tests/unit/test_review_queue_tools.py",
+      "operator_proof": "review queues expose readiness, budget, and triage state directly",
+      "status": "in_progress"
+    },
+    {
+      "capability_id": "harvester_truth_status_surface",
+      "program": "C",
+      "owner": "signal_integrity",
+      "implementation_artifacts": [
+        "src/chips/harvester/health.py",
+        "src/chips/harvester/status_repository.py",
+        "src/chips/mcp/tools/health.py",
+        "migrations/versions/018_expand_harvester_status_run_result.py"
+      ],
+      "dependencies": [
+        "persisted run-state table",
+        "truth cursor"
+      ],
+      "fallback_mode": "shadow",
+      "test_proof": "tests/unit/test_harvester_health_tool.py",
+      "operator_proof": "health surface exposes freshness, state, and recovery hints",
+      "status": "in_progress"
+    },
+    {
+      "capability_id": "launch_telemetry_foundation",
+      "program": "D",
+      "owner": "operational_trust",
+      "implementation_artifacts": [
+        "src/chips/compiler/decision_log_repository.py",
+        "src/chips/observability/openinference.py",
+        "docs/02_06_execution_ledger.md"
+      ],
+      "dependencies": [
+        "decision log population",
+        "trace schema contract"
+      ],
+      "fallback_mode": "manual",
+      "test_proof": "tests/db/test_decision_log_repository.py",
+      "operator_proof": "operators can inspect durable rationale and emitted telemetry contracts",
+      "status": "in_progress"
+    }
+  ],
+  "endpoint_readiness_matrix": [
+    {
+      "endpoint": "get_context_brief",
+      "surface": "mcp_server",
+      "launch_role": "core_launch_surface",
+      "status": "in_progress",
+      "fallback_mode": "manual",
+      "implementation_artifact": "src/chips/mcp/server.py"
+    },
+    {
+      "endpoint": "submit_brief_feedback",
+      "surface": "mcp_server",
+      "launch_role": "core_launch_surface",
+      "status": "in_progress",
+      "fallback_mode": "manual",
+      "implementation_artifact": "src/chips/mcp/server.py"
+    },
+    {
+      "endpoint": "get_source_health",
+      "surface": "mcp_server",
+      "launch_role": "operator_visibility",
+      "status": "in_progress",
+      "fallback_mode": "shadow",
+      "implementation_artifact": "src/chips/mcp/server.py"
+    },
+    {
+      "endpoint": "get_harvester_health",
+      "surface": "mcp_server",
+      "launch_role": "operator_visibility",
+      "status": "in_progress",
+      "fallback_mode": "shadow",
+      "implementation_artifact": "src/chips/mcp/server.py"
+    },
+    {
+      "endpoint": "get_constraints",
+      "surface": "mcp_server",
+      "launch_role": "anti_regression_control",
+      "status": "in_progress",
+      "fallback_mode": "manual",
+      "implementation_artifact": "src/chips/mcp/server.py"
+    },
+    {
+      "endpoint": "add_constraint",
+      "surface": "mcp_server",
+      "launch_role": "anti_regression_control",
+      "status": "in_progress",
+      "fallback_mode": "manual",
+      "implementation_artifact": "src/chips/mcp/server.py"
+    },
+    {
+      "endpoint": "retire_constraint",
+      "surface": "mcp_server",
+      "launch_role": "anti_regression_control",
+      "status": "in_progress",
+      "fallback_mode": "manual",
+      "implementation_artifact": "src/chips/mcp/server.py"
+    },
+    {
+      "endpoint": "supersede_constraint",
+      "surface": "mcp_server",
+      "launch_role": "anti_regression_control",
+      "status": "in_progress",
+      "fallback_mode": "manual",
+      "implementation_artifact": "src/chips/mcp/server.py"
+    },
+    {
+      "endpoint": "get_retire_suggestions",
+      "surface": "mcp_server",
+      "launch_role": "anti_regression_control",
+      "status": "in_progress",
+      "fallback_mode": "manual",
+      "implementation_artifact": "src/chips/mcp/server.py"
+    },
+    {
+      "endpoint": "review_retire_suggestion",
+      "surface": "mcp_server",
+      "launch_role": "anti_regression_control",
+      "status": "in_progress",
+      "fallback_mode": "manual",
+      "implementation_artifact": "src/chips/mcp/server.py"
+    },
+    {
+      "endpoint": "submit_hypotheses",
+      "surface": "mcp_server",
+      "launch_role": "anti_regression_control",
+      "status": "in_progress",
+      "fallback_mode": "manual",
+      "implementation_artifact": "src/chips/mcp/server.py"
+    },
+    {
+      "endpoint": "get_constraint_candidates",
+      "surface": "mcp_server",
+      "launch_role": "anti_regression_control",
+      "status": "in_progress",
+      "fallback_mode": "manual",
+      "implementation_artifact": "src/chips/mcp/server.py"
+    },
+    {
+      "endpoint": "review_constraint_candidate",
+      "surface": "mcp_server",
+      "launch_role": "anti_regression_control",
+      "status": "in_progress",
+      "fallback_mode": "manual",
+      "implementation_artifact": "src/chips/mcp/server.py"
+    }
+  ],
+  "test_taxonomy": {
+    "contract_tests": {
+      "definition": "Schema and handler contracts for launch-surface interfaces and structured artifacts.",
+      "proof_artifacts": [
+        "tests/unit/test_launch_surface_manifest.py",
+        "tests/unit/test_grafana_dashboards.py"
+      ]
+    },
+    "replay_invariance_tests": {
+      "definition": "Proof that replay/rebuild paths preserve truth-derived behavior and authority fields.",
+      "proof_artifacts": [
+        "tests/unit/test_harvester_storage.py",
+        "tests/db/test_outcome_repository_db.py"
+      ]
+    },
+    "failure_path_tests": {
+      "definition": "Negative-path coverage proving fail-closed behavior under degraded or contradictory inputs.",
+      "proof_artifacts": [
+        "tests/unit/test_constraints_tools.py",
+        "tests/unit/test_hypotheses_tool.py",
+        "tests/unit/test_harvester_health_tool.py"
+      ]
+    },
+    "shadow_mode_tests": {
+      "definition": "Verifier-shadow and advisory-only paths that must remain deterministic and non-controlling.",
+      "proof_artifacts": [
+        "tests/verifier/test_verifier_skeleton.py",
+        "tests/unit/test_verifier_shadow_durability.py"
+      ]
+    },
+    "operator_flow_acceptance_tests": {
+      "definition": "Operator-visible review and health surfaces expose actionable state without reading logs.",
+      "proof_artifacts": [
+        "tests/unit/test_review_queue_tools.py",
+        "tests/unit/test_harvester_health_tool.py"
+      ]
+    },
+    "migration_schema_tests": {
+      "definition": "Schema and migration coverage for durable launch-state tables and columns.",
+      "proof_artifacts": [
+        "tests/memory/test_migrations.py",
+        "tests/memory/test_signal_snapshots_migration.py",
+        "tests/memory/test_constraint_candidate_migration.py"
+      ]
+    },
+    "telemetry_contract_tests": {
+      "definition": "Telemetry and dashboard contract tests proving observability surfaces are structurally honest.",
+      "proof_artifacts": [
+        "tests/unit/test_grafana_dashboards.py",
+        "tests/db/test_brief_decision_logging.py"
+      ]
+    }
+  },
+  "fallback_modes": {
+    "stubbed": {
+      "definition": "Interface exists with bounded placeholder behavior and no false production claim.",
+      "allowed_for_launch": false
+    },
+    "shadow": {
+      "definition": "Capability runs read-only or advisory-only and cannot mutate launch truth.",
+      "allowed_for_launch": true
+    },
+    "manual": {
+      "definition": "Operator executes the control step explicitly through bounded surfaces or docs.",
+      "allowed_for_launch": true
+    },
+    "deferred_non_launch": {
+      "definition": "Capability remains outside the launch surface until its named unlock artifact exists.",
+      "allowed_for_launch": false
+    }
+  },
+  "pre_gate_launch_safety_bundle": {
+    "name": "pre_gate_launch_safety_bundle",
+    "status": "in_progress",
+    "components": [
+      "deterministic_constraints",
+      "shadow_verifier",
+      "operator_review_queue",
+      "audit_trail"
+    ],
+    "explicit_absences": [
+      "drc_gate",
+      "signoff"
+    ],
+    "proof_artifacts": [
+      "docs/08_08_launch_readiness_plan_critique.md",
+      "docs/08_08_launch_readiness_execution_board.md",
+      "docs/implementation_tracking.md"
+    ]
+  }
+}

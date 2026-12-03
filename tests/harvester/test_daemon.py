@@ -26,6 +26,13 @@ def _make_embedder(vector: list[float] | None = None) -> MagicMock:
     return m
 
 
+@pytest.fixture(autouse=True)
+def _reset_singleton_harvester_status(conn):
+    """Keep daemon tests independent despite the singleton status row."""
+    conn.execute("TRUNCATE cortex_harvester_status")
+    conn.commit()
+
+
 def test_run_once_returns_zero_when_no_new_commits(conn):
     with patch("chips.harvester.daemon.GitReader") as mock_reader_cls:
         mock_reader_cls.return_value.commits_since.return_value = []

@@ -34,10 +34,10 @@ def _build_with_mocks(files=None, file_signals_result=None):
 
 # ── No files provided ────────────────────────────────────────────────────────
 
-def test_data_sources_file_signals_not_configured_when_no_files():
+def test_data_sources_file_signals_not_provided_when_no_files():
     brief = _build_with_mocks(files=None)
     assert "file_signals" in brief.data_sources
-    assert brief.data_sources["file_signals"].status == "not_configured"
+    assert brief.data_sources["file_signals"].status == "not_provided"
 
 
 def test_data_sources_file_signals_not_configured_detail_explains_absence():
@@ -84,9 +84,9 @@ def test_data_sources_file_signals_unavailable_when_no_results():
 
 # ── Empty list treated same as no files ──────────────────────────────────────
 
-def test_data_sources_file_signals_not_configured_for_empty_list():
+def test_data_sources_file_signals_not_provided_for_empty_list():
     brief = _build_with_mocks(files=[])
-    assert brief.data_sources["file_signals"].status == "not_configured"
+    assert brief.data_sources["file_signals"].status == "not_provided"
 
 
 # ── A2a: file signals injected as category="file" SoftContextItems (#2) ───────

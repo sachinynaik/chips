@@ -1,12 +1,21 @@
 from __future__ import annotations
 import httpx
 
+from chips.harvester.enrichment.models import AnalyzerStatus
+
+
 class CodeEmbedder:
     def __init__(self, base_url: str, model: str = "nomic-embed-code") -> None:
         self._base_url = base_url.rstrip("/")
         self._model = model
+        self._last_status: str = AnalyzerStatus.SKIPPED.value
+
+    @property
+    def last_status(self) -> str:
+        return self._last_status
 
     def find_similar_commits(self, diff_content: str, conn, limit: int = 5) -> list[dict]:
+        self._last_status = AnalyzerStatus.SKIPPED.value
         if not diff_content:
             return []
         try:
@@ -22,8 +31,10 @@ class CodeEmbedder:
                 """,
                 (embedding_str, embedding_str, limit),
             ).fetchall()
+            self._last_status = AnalyzerStatus.OK.value
             return [{"content": r[0], "scope": r[1], "similarity": float(r[2])} for r in rows]
         except Exception:
+            self._last_status = AnalyzerStatus.FAILED.value
             return []
 
     def _embed(self, text: str) -> list[float]:

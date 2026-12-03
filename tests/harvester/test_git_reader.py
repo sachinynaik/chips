@@ -69,6 +69,25 @@ def test_commits_since_respects_limit(local_repo_dir):
     assert len(commits) == 3
 
 
+def test_commits_between_uses_an_explicit_bounded_git_range(local_repo_dir):
+    repo = _make_repo(local_repo_dir)
+    (local_repo_dir / "first.py").write_text("1\n")
+    repo.index.add(["first.py"])
+    first = repo.index.commit("first commit")
+    (local_repo_dir / "second.py").write_text("2\n")
+    repo.index.add(["second.py"])
+    second = repo.index.commit("second commit")
+
+    commits = GitReader(str(local_repo_dir)).commits_between(
+        start_exclusive_sha=first.hexsha,
+        end_inclusive_sha=second.hexsha,
+        limit=10,
+    )
+
+    assert [commit.sha for commit in commits] == [second.hexsha]
+    assert commits[0].message == "second commit"
+
+
 GIT_LOG_SAMPLE = """\
 abc123|Alice|2026-05-10T12:00:00+00:00|Fix checkout precondition
 ---
@@ -82,6 +101,48 @@ src/parking/migrations/001_slots.py
 src/parking/tests/test_models.py
 ===
 """
+
+
+class _RecordingGit:
+    def __init__(self):
+        self.calls = []
+
+    def log(self, *args):
+        self.calls.append(args)
+        return ""
+
+
+def _reader_with_recording_git():
+    reader = GitReader.__new__(GitReader)
+    recorder = _RecordingGit()
+    reader._repo = type("_Repo", (), {"git": recorder})()
+    return reader, recorder
+
+
+@pytest.mark.parametrize("bad", ["--output=/tmp/x", "HEAD~1", "abc", "a" * 41 + "g", " deadbeef"])
+def test_commits_since_refuses_a_value_that_is_not_a_sha(bad):
+    # H9: since_sha went straight into `git log` argv, so "--output=..." became an option.
+    reader, recorder = _reader_with_recording_git()
+    with pytest.raises(ValueError, match="not a commit SHA"):
+        reader.commits_since(bad)
+    assert recorder.calls == []
+
+
+@pytest.mark.parametrize("field", ["start_exclusive_sha", "end_inclusive_sha"])
+def test_commits_between_refuses_a_value_that_is_not_a_sha(field):
+    reader, recorder = _reader_with_recording_git()
+    values = {"start_exclusive_sha": "a" * 40, "end_inclusive_sha": "b" * 40}
+    values[field] = "--output=/tmp/x"
+    with pytest.raises(ValueError, match="not a commit SHA"):
+        reader.commits_between(**values, limit=5)
+    assert recorder.calls == []
+
+
+def test_commits_between_passes_full_shas_after_end_of_options():
+    reader, recorder = _reader_with_recording_git()
+    reader.commits_between(start_exclusive_sha="a" * 40, end_inclusive_sha="b" * 7, limit=5)
+    args = recorder.calls[0]
+    assert args[-2:] == ("--end-of-options", f"{'a' * 40}..{'b' * 7}")
 
 
 def test_parse_commits_returns_correct_count():
