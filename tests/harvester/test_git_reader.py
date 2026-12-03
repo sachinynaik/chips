@@ -209,19 +209,18 @@ def test_commits_between_uses_an_explicit_bounded_git_range(local_repo_dir):
     assert commits[0].message == "second commit"
 
 
-GIT_LOG_SAMPLE = """\
-abc123|Alice|2026-05-10T12:00:00+00:00|Fix checkout precondition
----
-src/valet/checkout.py
-src/valet/tests/test_checkout.py
-===
-def456|Bob|2026-05-09T09:00:00+00:00|Add parking slot model
----
-src/parking/models.py
-src/parking/migrations/001_slots.py
-src/parking/tests/test_models.py
-===
-"""
+# One `git log -z` page: sha, author, date, subject, then NUL-terminated paths
+# (git puts a newline before the first path).
+GIT_LOG_SAMPLE = "\0".join(
+    [
+        "abc123", "Alice", "2026-05-10T12:00:00+00:00", "Fix checkout precondition",
+        "\nsrc/valet/checkout.py", "src/valet/tests/test_checkout.py",
+        "def456", "Bob", "2026-05-09T09:00:00+00:00", "Add parking slot model",
+        "\nsrc/parking/models.py", "src/parking/migrations/001_slots.py", "src/parking/tests/test_models.py",
+        "",
+    ]
+)
+GIT_LOG_SAMPLE_SHAS = ["abc123", "def456"]
 
 
 class _RecordingGit:
@@ -229,6 +228,10 @@ class _RecordingGit:
         self.calls = []
 
     def log(self, *args):
+        self.calls.append(args)
+        return ""
+
+    def rev_list(self, *args):
         self.calls.append(args)
         return ""
 
@@ -268,13 +271,13 @@ def test_commits_between_passes_full_shas_after_end_of_options():
 
 def test_parse_commits_returns_correct_count():
     reader = GitReader.__new__(GitReader)
-    commits = reader._parse_log(GIT_LOG_SAMPLE)
+    commits = reader._parse_log(GIT_LOG_SAMPLE, GIT_LOG_SAMPLE_SHAS)
     assert len(commits) == 2
 
 
 def test_parse_commit_fields():
     reader = GitReader.__new__(GitReader)
-    commits = reader._parse_log(GIT_LOG_SAMPLE)
+    commits = reader._parse_log(GIT_LOG_SAMPLE, GIT_LOG_SAMPLE_SHAS)
     c = commits[0]
     assert c.sha == "abc123"
     assert c.author == "Alice"
@@ -284,7 +287,7 @@ def test_parse_commit_fields():
 
 def test_parse_commit_files_changed():
     reader = GitReader.__new__(GitReader)
-    commits = reader._parse_log(GIT_LOG_SAMPLE)
+    commits = reader._parse_log(GIT_LOG_SAMPLE, GIT_LOG_SAMPLE_SHAS)
     c = commits[1]
     assert set(c.files_changed) == {
         "src/parking/models.py",
@@ -295,7 +298,7 @@ def test_parse_commit_files_changed():
 
 def test_cochange_pairs_from_commits():
     reader = GitReader.__new__(GitReader)
-    commits = reader._parse_log(GIT_LOG_SAMPLE)
+    commits = reader._parse_log(GIT_LOG_SAMPLE, GIT_LOG_SAMPLE_SHAS)
     pairs = reader._compute_cochange_pairs(commits)
 
     pair_set = {(a, b) for a, b, _ in pairs}
@@ -306,7 +309,7 @@ def test_cochange_pairs_from_commits():
 def test_cochange_frequency_increments_for_repeated_pairs():
     reader = GitReader.__new__(GitReader)
     double_log = GIT_LOG_SAMPLE + GIT_LOG_SAMPLE
-    commits = reader._parse_log(double_log)
+    commits = reader._parse_log(double_log, GIT_LOG_SAMPLE_SHAS * 2)
     pairs = reader._compute_cochange_pairs(commits)
 
     freq = {
@@ -492,3 +495,143 @@ def test_compute_file_signals_marks_generated_kind():
     signals = reader._compute_file_signals(commits)
     by_file = {s.file_path: s for s in signals}
     assert by_file["src/__generated__/api.py"].generated_kind == "generated"
+
+# ── M2: the log is NUL-delimited, so no subject, author or path can split it ──
+
+_TRICKY_SUBJECT = "docs: ==== release | notes ===="
+
+
+def test_a_subject_with_the_old_separators_keeps_its_files_and_message(local_repo_dir):
+    # M2: the log was split on "===" anywhere, so this commit was ingested with
+    # no files and a truncated message.
+    repo = _make_repo(local_repo_dir)
+    base = _commit_at(repo, local_repo_dir, "base.py", "base", 1)
+    tricky = _commit_at(repo, local_repo_dir, "notes.py", _TRICKY_SUBJECT, 2)
+    after = _commit_at(repo, local_repo_dir, "after.py", "after", 3)
+
+    commits = GitReader(str(local_repo_dir)).commits_since(base.hexsha, limit=10)
+
+    assert [(c.sha, c.message, c.files_changed) for c in commits] == [
+        (tricky.hexsha, _TRICKY_SUBJECT, ["notes.py"]),
+        (after.hexsha, "after", ["after.py"]),
+    ]
+
+
+def test_an_author_with_a_pipe_keeps_the_author_and_date(local_repo_dir):
+    # The header was split on "|", so "A|B" pushed "B" into the date field.
+    repo = _make_repo(local_repo_dir)
+    (local_repo_dir / "a.py").write_text("a\n")
+    repo.index.add(["a.py"])
+    actor = git.Actor("A|B", "ab@example.com")
+    stamp = "1767268800 +0000"
+    repo.index.commit("piped author", author=actor, committer=actor, author_date=stamp, commit_date=stamp)
+
+    [commit] = GitReader(str(local_repo_dir)).commits_since(limit=10)
+
+    assert commit.author == "A|B"
+    assert commit.committed_at.startswith("2026-01-01T12:00:00")  # git prints UTC as Z or +00:00
+
+
+def test_paths_that_look_like_separators_are_kept(local_repo_dir):
+    # A path containing "===" split the log, and a path named "---" was taken
+    # for the file-list marker and dropped.
+    repo = _make_repo(local_repo_dir)
+    for name in ("x===y.py", "---", "plain.py"):
+        (local_repo_dir / name).write_text("x\n")
+    repo.index.add(["x===y.py", "---", "plain.py"])
+    repo.index.commit("separator-like paths")
+
+    [commit] = GitReader(str(local_repo_dir)).commits_since(limit=10)
+
+    assert sorted(commit.files_changed) == ["---", "plain.py", "x===y.py"]
+
+
+def test_a_non_ascii_path_is_read_verbatim(local_repo_dir):
+    # Without -z git quotes such a path: it was stored as '"\303\251.py"'.
+    repo = _make_repo(local_repo_dir)
+    (local_repo_dir / "\u00e9.py").write_text("x\n")
+    repo.index.add(["\u00e9.py"])
+    repo.index.commit("accented path")
+
+    [commit] = GitReader(str(local_repo_dir)).commits_since(limit=10)
+
+    assert commit.files_changed == ["\u00e9.py"]
+
+
+class _ListedButNotLoggedGit:
+    def __init__(self, listed: list[str], logged: list[str]):
+        self._listed = listed
+        self._logged = logged
+
+    def rev_list(self, *args):
+        return "\n".join(self._listed)
+
+    def log(self, *args):
+        return "\0".join(
+            token for sha in self._logged for token in (sha, "A", "2026-01-01T00:00:00+00:00", "m")
+        )
+
+
+def test_a_page_whose_log_omits_a_listed_commit_is_refused():
+    # M2: the end of a run was decided by the PARSED count, so a commit the log
+    # dropped silently ended paging early or shifted later pages.
+    first, second = "a" * 40, "b" * 40
+    reader = GitReader.__new__(GitReader)
+    reader._repo = type("_Repo", (), {"git": _ListedButNotLoggedGit([first, second], [first])})()
+
+    listed = reader.list_range(None, "c" * 40)
+
+    with pytest.raises(ValueError, match="did not return"):
+        reader.read_commits(listed)
+
+
+# ── M1: a replay range larger than the limit is read in full ──
+
+
+def test_commits_between_pages_a_range_larger_than_the_limit(local_repo_dir):
+    # M1: commits_between read `git log --max-count=<limit>` (newest first), so a
+    # replay of a longer range ingested only its newest commits.
+    repo = _make_repo(local_repo_dir)
+    base = _commit_at(repo, local_repo_dir, "base.py", "base", 1)
+    span = [_commit_at(repo, local_repo_dir, f"r{i}.py", f"r{i}", 2 + i).hexsha for i in range(7)]
+    reader = GitReader(str(local_repo_dir))
+
+    seen: list[str] = []
+    for _ in range(10):
+        page = reader.commits_between(
+            start_exclusive_sha=base.hexsha, end_inclusive_sha=span[-1], limit=3, offset=len(seen)
+        )
+        seen.extend(c.sha for c in page)
+        if len(page) < 3:
+            break
+
+    assert seen == span
+
+class _CountingGit:
+    """rev_list lists five commits; log returns whatever was asked for."""
+
+    def __init__(self):
+        self.listed = [f"{i:040x}" for i in range(1, 6)]
+        self.rev_list_calls = 0
+
+    def rev_list(self, *args):
+        self.rev_list_calls += 1
+        return "\n".join(self.listed)
+
+    def log(self, *args):
+        shas = list(args[args.index("--end-of-options") + 1 :])
+        return "\0".join(t for sha in shas for t in (sha, "A", "2026-01-01T00:00:00+00:00", "m"))
+
+
+def test_a_pinned_range_is_listed_once_for_all_its_pages():
+    # R1/L1: every page re-ran rev-list over the whole range, so a backlog of N
+    # commits cost N/limit full listings.
+    fake = _CountingGit()
+    reader = GitReader.__new__(GitReader)
+    reader._repo = type("_Repo", (), {"git": fake})()
+    until = "f" * 40
+
+    pages = [reader.commits_since(limit=2, until_sha=until, offset=offset) for offset in (0, 2, 4)]
+
+    assert [c.sha for page in pages for c in page] == fake.listed
+    assert fake.rev_list_calls == 1

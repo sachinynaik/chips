@@ -28,6 +28,12 @@ logger = logging.getLogger(__name__)
 # what used to be one round-trip per commit into a handful of round-trips.
 _EMBED_BATCH_SIZE = 64
 
+# R1: pages one polling run may read. The run then ends (and is marked succeeded)
+# and the next poll continues from the cursor, so a large backlog never holds
+# the lease for one run of hours. Explicit backfills (run_once without a cap)
+# still read every pending page.
+DEFAULT_MAX_PAGES_PER_RUN = 10
+
 
 class HeartbeatStatusWriter(Protocol):
     """The isolated writer permitted to commit active lease heartbeats."""
@@ -75,7 +81,9 @@ class HarvesterDaemon:
         heartbeat_status_repository: HeartbeatStatusWriter | None = None,
         active_lease_timeout_seconds: float = DEFAULT_ACTIVE_LEASE_TIMEOUT_SECONDS,
         repository_scope: RepositoryScope | None = None,
+        max_pages_per_run: int = DEFAULT_MAX_PAGES_PER_RUN,
     ) -> None:
+        _require_page_cap(max_pages_per_run)
         active_lease_timeout_seconds = validate_active_lease_timeout(
             active_lease_timeout_seconds
         )
@@ -90,8 +98,9 @@ class HarvesterDaemon:
         )
         self._status_repository = status_repository or HarvesterStatusRepository(conn)
         self._heartbeat_status_repository = heartbeat_status_repository
+        self._max_pages_per_run = max_pages_per_run
 
-    def run_once(self, limit: int = 100) -> int:
+    def run_once(self, limit: int = 100, *, max_pages: int | None = None) -> int:
         """Process new commits since last run. Returns count of memories written.
 
         `limit` is the page size: each page of at most `limit` commits is
@@ -99,9 +108,15 @@ class HarvesterDaemon:
         commit pending in the range pinned at its start, oldest first, so a
         backlog larger than `limit` is never skipped (P2). Commits that land
         while the run is going are left for the next run.
+
+        `max_pages` (None: no cap) ends the run after that many pages; the next
+        run continues from the cursor, which only ever sits on a prefix closed
+        under parents, so nothing is skipped (R1).
         """
         if limit < 1:
             raise ValueError("commit page limit must be at least one")
+        if max_pages is not None:
+            _require_page_cap(max_pages)
         run_id = self._status_repository.mark_started(
             poll_interval_seconds=self._poll_interval
         )
@@ -111,11 +126,15 @@ class HarvesterDaemon:
             until_sha = reader.head_sha()
             written = 0
             offset = 0
+            pages = 0
             while True:
                 commits = reader.commits_since(
                     since_sha=since_sha, limit=limit, until_sha=until_sha, offset=offset
                 )
-                last_page = len(commits) < limit
+                pages += 1
+                # The reader returns exactly the listed slice or raises (R3), so a
+                # short page is the end of the pinned range.
+                last_page = len(commits) < limit or pages == max_pages
                 written += self._process_commits(commits, run_id, finalize_status=last_page)
                 if last_page:
                     return written
@@ -133,18 +152,33 @@ class HarvesterDaemon:
         run_id: UUID,
         finalize_status: bool = True,
     ) -> int:
-        """Replay one operator-approved, immutable commit range."""
+        """Replay one operator-approved, immutable commit range, all of it.
+
+        `limit` is the page size. M1: one newest-first read of `limit` commits
+        left the oldest commits of a longer range unreplayed, and nothing said so.
+        Each page commits on its own; a failed page leaves earlier pages in
+        truth, and re-running the replay skips them (they are not new to truth).
+        """
         try:
-            commits = GitReader(self._repo_path).commits_between(
-                start_exclusive_sha=start_exclusive_sha,
-                end_inclusive_sha=end_inclusive_sha,
-                limit=limit,
-            )
-            return self._process_commits(
-                commits,
-                run_id,
-                finalize_status=finalize_status,
-            )
+            reader = GitReader(self._repo_path)
+            written = 0
+            offset = 0
+            while True:
+                commits = reader.commits_between(
+                    start_exclusive_sha=start_exclusive_sha,
+                    end_inclusive_sha=end_inclusive_sha,
+                    limit=limit,
+                    offset=offset,
+                )
+                last_page = len(commits) < limit
+                written += self._process_commits(
+                    commits,
+                    run_id,
+                    finalize_status=finalize_status and last_page,
+                )
+                if last_page:
+                    return written
+                offset += len(commits)
         except Exception as exc:
             if finalize_status:
                 self._mark_run_failed(exc, run_id)
@@ -159,7 +193,7 @@ class HarvesterDaemon:
         logger.info("Harvester daemon started (interval=%ss)", self._poll_interval)
         while True:
             try:
-                count = self.run_once()
+                count = self.run_once(max_pages=self._max_pages_per_run)
                 if count:
                     logger.info("Harvested %d memories", count)
             except Exception:
@@ -242,6 +276,11 @@ class HarvesterDaemon:
             return
         if not self._heartbeat_status_repository.heartbeat(run_id):
             raise RuntimeError("harvester lease was lost")
+
+
+def _require_page_cap(max_pages: int) -> None:
+    if isinstance(max_pages, bool) or not isinstance(max_pages, int) or max_pages < 1:
+        raise ValueError("the page cap per run must be a positive integer")
 
 
 def _embedding_space_identity(embedder: TextEmbedder) -> dict[str, object] | None:
