@@ -30,9 +30,14 @@ class GitIngestion:
         else:
             self._store = PostgresHarvesterStore(conn)
 
-    def ingest_commits(self, commits: list[CommitRecord]) -> None:
+    def ingest_commits(self, commits: list[CommitRecord]) -> list[CommitRecord]:
+        """Ingest ``commits`` and return the ones that were new to truth.
+
+        A commit already in truth was fully ingested, its memory included, in the
+        transaction that first inserted it, so a caller writes nothing more for it.
+        """
         if not commits:
-            return
+            return []
         inserted = self._upsert_commits(commits)
         # The defect corpus is a keyed upsert rebuilt from truth, so it is safe
         # for every commit in the batch.
@@ -42,6 +47,7 @@ class GitIngestion:
         # inserted, in the same transaction, so folding it again double-counts.
         if inserted:
             self._fold_cochange_and_file_signals(inserted)
+        return inserted
 
     def rebuild_derived_from_truth(self) -> None:
         commits = self._store.truth_commits()

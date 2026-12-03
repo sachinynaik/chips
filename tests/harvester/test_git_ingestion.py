@@ -95,6 +95,16 @@ def test_ingest_commit_stored_in_db(conn):
     assert row[0] == "abc001"
 
 
+def test_ingest_returns_only_the_commits_new_to_truth(conn):
+    ingestion = GitIngestion(conn)
+    first = _make_commit("abc0n1", ["src/a.py"])
+    second = _make_commit("abc0n2", ["src/b.py"])
+
+    assert ingestion.ingest_commits([first]) == [first]
+    assert ingestion.ingest_commits([first, second]) == [second]
+    assert ingestion.ingest_commits([]) == []
+
+
 def test_ingest_is_idempotent(conn):
     ingestion = GitIngestion(conn)
     commit = _make_commit("abc002", ["src/a.py"])

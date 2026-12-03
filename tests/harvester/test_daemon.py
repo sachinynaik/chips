@@ -119,3 +119,39 @@ def test_run_once_memory_stored_in_db(conn):
     assert row is not None
     assert row[0] == "refactor auth module"
     assert row[1] == "auth"
+
+
+def test_a_commit_the_cursor_reads_again_gets_no_second_memory(conn):
+    # The cursor is the ingested commit with the latest author date. A rebased or
+    # cherry-picked commit keeps its old author date, so HEAD is older than its
+    # parent and every later run re-reads it. Its memory must be written once.
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    import git
+
+    path = Path(tempfile.mkdtemp(prefix="chips_daemon_reread_"))  # container-local: see test_git_reader
+    try:
+        repo = git.Repo.init(path)
+        with repo.config_writer() as cw:
+            cw.set_value("user", "name", "Tester")
+            cw.set_value("user", "email", "tester@example.invalid")
+        shas = []
+        for name, message, day in (("a.txt", "fix crash in login", 2), ("b.txt", "fix retry in sync", 1)):
+            (path / name).write_text(f"{message}\n")
+            repo.index.add([name])
+            stamp = f"{1_767_268_800 + day * 86_400} +0000"
+            shas.append(repo.index.commit(message, author_date=stamp, commit_date=stamp).hexsha)
+
+        daemon = HarvesterDaemon(conn, _make_embedder(), repo_path=str(path))
+        assert daemon.run_once() == 2
+        assert daemon.run_once() == 0  # HEAD is read again, and nothing is written for it
+
+        rows = conn.execute(
+            "SELECT source, count(*) FROM cortex_memories WHERE source = ANY(%s) GROUP BY source",
+            (shas,),
+        ).fetchall()
+        assert sorted(rows) == sorted((sha, 1) for sha in shas)
+    finally:
+        shutil.rmtree(path, ignore_errors=True)

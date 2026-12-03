@@ -49,9 +49,16 @@ def _daemon(extractor=None, **kwargs) -> HarvesterDaemon:
     )
 
 
+def _all_new_ingestion():
+    """Patch GitIngestion so every commit it is given is new to truth (ingest_commits returns them all)."""
+    ingestion = MagicMock()
+    ingestion.return_value.ingest_commits.side_effect = lambda commits: list(commits)
+    return patch("chips.harvester.daemon.GitIngestion", ingestion)
+
+
 def _run_with_commits(daemon: HarvesterDaemon, commits: list[CommitRecord]) -> int:
     with patch("chips.harvester.daemon.GitReader") as mock_reader:
-        with patch("chips.harvester.daemon.GitIngestion"):
+        with _all_new_ingestion():
             with patch("chips.harvester.daemon.MemoryRepository"):
                 mock_reader.return_value.commits_since.return_value = commits
                 return daemon.run_once()
@@ -257,7 +264,7 @@ def test_daemon_default_extractor_extracts_commit_message():
     daemon = _daemon()
     commits = [_commit(message="fix auth crash", sha="sha_unit")]
     with patch("chips.harvester.daemon.GitReader") as mock_reader:
-        with patch("chips.harvester.daemon.GitIngestion"):
+        with _all_new_ingestion():
             with patch("chips.harvester.daemon.MemoryRepository"):
                 mock_reader.return_value.commits_since.return_value = commits
                 daemon.run_once()
@@ -274,7 +281,7 @@ def test_daemon_default_extractor_extracts_commit_message():
 def test_daemon_run_once_defaults_limit_to_100():
     daemon = _daemon()
     with patch("chips.harvester.daemon.GitReader") as mock_reader:
-        with patch("chips.harvester.daemon.GitIngestion"):
+        with _all_new_ingestion():
             with patch("chips.harvester.daemon.MemoryRepository"):
                 mock_reader.return_value.commits_since.return_value = []
                 daemon.run_once()
@@ -287,7 +294,7 @@ def test_daemon_run_once_defaults_limit_to_100():
 def test_daemon_run_once_passes_explicit_limit_through_for_backfill():
     daemon = _daemon()
     with patch("chips.harvester.daemon.GitReader") as mock_reader:
-        with patch("chips.harvester.daemon.GitIngestion"):
+        with _all_new_ingestion():
             with patch("chips.harvester.daemon.MemoryRepository"):
                 mock_reader.return_value.commits_since.return_value = []
                 daemon.run_once(limit=100_000)
@@ -313,7 +320,7 @@ def test_daemon_run_once_ingests_a_backlog_larger_than_the_limit_in_one_run():
         reader = mock_reader.return_value
         reader.head_sha.return_value = "d" * 40
         reader.commits_since.side_effect = lambda **kw: pages[kw["offset"]]
-        with patch("chips.harvester.daemon.GitIngestion") as ingestion:
+        with _all_new_ingestion() as ingestion:
             with patch("chips.harvester.daemon.MemoryRepository"):
                 count = daemon.run_once(limit=3)
 
@@ -337,7 +344,7 @@ def test_daemon_run_once_finishes_on_an_empty_page_after_an_exact_multiple():
 
     with patch("chips.harvester.daemon.GitReader") as mock_reader:
         mock_reader.return_value.commits_since.side_effect = lambda **kw: pages[kw["offset"]]
-        with patch("chips.harvester.daemon.GitIngestion"):
+        with _all_new_ingestion():
             with patch("chips.harvester.daemon.MemoryRepository"):
                 assert daemon.run_once(limit=2) == 4
 
@@ -363,7 +370,7 @@ def test_daemon_marks_started_and_succeeded_even_when_no_new_commits():
     )
 
     with patch("chips.harvester.daemon.GitReader") as mock_reader:
-        with patch("chips.harvester.daemon.GitIngestion"):
+        with _all_new_ingestion():
             with patch("chips.harvester.daemon.MemoryRepository"):
                 mock_reader.return_value.commits_since.return_value = []
                 assert daemon.run_once() == 0
@@ -423,7 +430,7 @@ def test_daemon_rolls_back_and_marks_failed_when_extraction_is_interrupted():
     )
 
     with patch("chips.harvester.daemon.GitReader") as mock_reader:
-        with patch("chips.harvester.daemon.GitIngestion") as mock_ingestion:
+        with _all_new_ingestion() as mock_ingestion:
             with patch("chips.harvester.daemon.MemoryRepository"):
                 mock_reader.return_value.commits_since.return_value = [_commit()]
                 with pytest.raises(RuntimeError, match="extraction interrupted"):
@@ -551,3 +558,51 @@ def test_operator_replay_failure_still_marks_the_run_failed():
             )
 
     status_repo.mark_failed.assert_called_once()
+
+
+# ── A commit already in truth is not written again ────────────────────────────
+
+def _ingestion_reporting_new(new_shas):
+    ingestion = MagicMock()
+    ingestion.return_value.ingest_commits.side_effect = lambda commits: [
+        c for c in commits if c.sha in new_shas
+    ]
+    return patch("chips.harvester.daemon.GitIngestion", ingestion)
+
+
+def test_run_once_writes_memories_only_for_commits_new_to_truth():
+    # The cursor can re-read a commit already ingested (a rebased HEAD keeps an
+    # old author date). Its memory was written with its truth row, in the same
+    # transaction, so writing it again duplicates it.
+    extractor = MagicMock(spec=CommitMemoryExtractor)
+    extractor.extract.side_effect = lambda commit: MagicMock(content=commit.sha, embedding=None)
+    daemon = _daemon(extractor=extractor)
+    with patch("chips.harvester.daemon.GitReader") as reader:
+        reader.return_value.commits_since.return_value = [_commit(sha="old"), _commit(sha="new")]
+        with _ingestion_reporting_new({"new"}):
+            with patch("chips.harvester.daemon.MemoryRepository") as repository:
+                assert daemon.run_once() == 1
+
+    assert [c.args[0].sha for c in extractor.extract.call_args_list] == ["new"]
+    assert repository.return_value.insert.call_count == 1
+
+
+def test_replay_of_an_ingested_range_writes_no_memory():
+    extractor = MagicMock(spec=CommitMemoryExtractor)
+    daemon = _daemon(extractor=extractor)
+    with patch("chips.harvester.daemon.GitReader") as reader:
+        reader.return_value.commits_between.return_value = [_commit(sha="a"), _commit(sha="b")]
+        with _ingestion_reporting_new(set()):
+            with patch("chips.harvester.daemon.MemoryRepository") as repository:
+                assert (
+                    daemon.replay_range(
+                        start_exclusive_sha="base-sha",
+                        end_inclusive_sha="target-sha",
+                        limit=25,
+                        run_id=UUID("abababab-abab-abab-abab-abababababab"),
+                    )
+                    == 0
+                )
+
+    extractor.extract.assert_not_called()
+    repository.return_value.insert.assert_not_called()

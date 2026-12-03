@@ -182,12 +182,16 @@ class HarvesterDaemon:
                 self._mark_run_succeeded(run_id)
             return 0
 
-        GitIngestion(self._harvester_store).ingest_commits(commits)
+        # Only commits new to truth get a memory. A re-read one (the date cursor
+        # re-reads a rebased HEAD; replay_range re-reads a whole range) got its
+        # memory with its truth row, in the same transaction: writing it again
+        # would duplicate it, as H6 says for the running sums.
+        new_commits = GitIngestion(self._harvester_store).ingest_commits(commits)
         self._refresh_lease(run_id)
 
         repo = MemoryRepository(self._conn)
         records = []
-        for commit in commits:
+        for commit in new_commits:
             record = self._extractor.extract(commit)
             if record is not None:
                 records.append(record)

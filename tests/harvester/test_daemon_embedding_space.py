@@ -63,9 +63,10 @@ def test_daemon_persists_e5_identity_with_newly_harvested_memory() -> None:
     )
 
     with (
-        patch("chips.harvester.daemon.GitIngestion"),
+        patch("chips.harvester.daemon.GitIngestion") as ingestion_class,
         patch("chips.harvester.daemon.MemoryRepository") as repository_class,
     ):
+        ingestion_class.return_value.ingest_commits.side_effect = lambda commits: list(commits)
         daemon._process_commits([commit], uuid4())
 
     assert record.embedding == [0.0, 1.0, 0.0]
