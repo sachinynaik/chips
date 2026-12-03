@@ -83,14 +83,24 @@ def rank_signals(
     for diff in (diffs or []):
         committed_at = _parse_datetime(diff.get("committed_at"))
         recency = _recency_score(committed_at, now)
+        # R4: pairs withheld from a tenant are unknown, not zero. They add no
+        # co-change evidence to the score (as before), but the breakdown must not
+        # report a measured count of 0.
+        withheld = bool(diff.get("cochange_pairs_withheld"))
         cochange_count = len(diff.get("cochange_pairs", []))
-        cochange_norm = min(cochange_count / 10.0, 1.0)
+        cochange_norm = 0.0 if withheld else min(cochange_count / 10.0, 1.0)
         score = min(_W_RECENCY * recency + _W_CHURN * cochange_norm, 1.0)
+        breakdown: dict[str, object] = {
+            "recency": round(recency, 4),
+            "cochange_count": None if withheld else cochange_count,
+        }
+        if withheld:
+            breakdown["cochange_withheld"] = True
         ranked.append(RankedSignal(
             item_id=diff["sha"],
             item_type="diff",
             score=score,
-            signal_breakdown={"recency": round(recency, 4), "cochange_count": cochange_count},
+            signal_breakdown=breakdown,
         ))
 
     return sorted(ranked, key=lambda s: s.score, reverse=True)

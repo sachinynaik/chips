@@ -76,6 +76,8 @@ def get_diffs_for_scope(
                 {"file_a": a, "file_b": b, "frequency": f}
                 for a, b, f in pairs
             ],
+            # R4: an empty list withheld from a tenant is not "no partners".
+            "cochange_pairs_withheld": tenant_id is not None,
         })
 
     return {
