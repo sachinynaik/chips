@@ -166,3 +166,55 @@ def test_verifier_test_command_timeout_leaves_no_grandchild_running(tmp_path: Pa
 )
 def test_verifier_entry_points_default_to_the_tree_killing_runner(function, parameter) -> None:
     assert inspect.signature(function).parameters[parameter].default is run_killing_tree
+
+class _AbortingPopen:
+    """communicate() raises the scripted abort; records the kill and the reap."""
+
+    abort: BaseException = KeyboardInterrupt()
+    last: "_AbortingPopen | None" = None
+
+    def __init__(self, args, **kwargs):
+        self.args = args
+        self.pid = 4321
+        self.returncode = None
+        self.waited = False
+        _AbortingPopen.last = self
+
+    def communicate(self, input=None, timeout=None):
+        raise _AbortingPopen.abort
+
+    def poll(self):
+        return self.returncode
+
+    def kill(self):
+        self.returncode = -9
+
+    def wait(self, timeout=None):
+        self.waited = True
+        return self.returncode
+
+
+def test_a_failing_tree_kill_does_not_replace_the_abort(monkeypatch) -> None:
+    # R7: a taskkill timeout inside the kill replaced the KeyboardInterrupt.
+    _AbortingPopen.abort = KeyboardInterrupt()
+    monkeypatch.setattr("chips.process_tree.subprocess.Popen", _AbortingPopen)
+
+    def kill_times_out(process):
+        raise subprocess.TimeoutExpired(["taskkill.exe"], 10)
+
+    monkeypatch.setattr("chips.process_tree.kill_process_tree", kill_times_out)
+
+    with pytest.raises(KeyboardInterrupt):
+        run_killing_tree(["tool"], capture_output=True, text=True, timeout=5)
+
+
+def test_an_abort_reaps_the_killed_child(monkeypatch) -> None:
+    # R7: nothing waited for the killed child, leaving a zombie until GC.
+    _AbortingPopen.abort = RuntimeError("boom")
+    monkeypatch.setattr("chips.process_tree.subprocess.Popen", _AbortingPopen)
+    monkeypatch.setattr("chips.process_tree.kill_process_tree", lambda process: process.kill())
+
+    with pytest.raises(RuntimeError, match="boom"):
+        run_killing_tree(["tool"], capture_output=True, text=True, timeout=5)
+
+    assert _AbortingPopen.last is not None and _AbortingPopen.last.waited is True

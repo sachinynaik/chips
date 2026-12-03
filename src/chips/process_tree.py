@@ -93,8 +93,17 @@ def run_killing_tree(
         ) from None
     except BaseException:
         # Ctrl-C, a broken stdin pipe, a read error: never leave the tree running.
+        # R7: a kill that fails must not replace the abort the caller has to see,
+        # and the killed child is reaped.
         if process.returncode is None:
-            kill_process_tree(process)
+            try:
+                kill_process_tree(process)
+            except Exception:
+                pass
+            try:
+                process.wait(timeout=5)
+            except Exception:
+                pass
         raise
     completed = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
     if check:
