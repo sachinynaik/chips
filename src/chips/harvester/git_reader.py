@@ -50,6 +50,10 @@ _MAX_FILES_FOR_COCHANGE = 100
 
 _SHA = re.compile(r"[0-9a-fA-F]{7,64}")
 
+# Commits per `git log --no-walk` call: 500 full SHAs keep the command line near
+# 20k characters, under the Windows 32k limit.
+_LOG_CHUNK = 500
+
 
 def _require_sha(value: str) -> str:
     """H9: range ends reach `git log` argv; only a hex commit id may get there."""
@@ -63,12 +67,45 @@ class GitReader:
         import git
         self._repo = git.Repo(repo_path)
 
-    def commits_since(self, since_sha: str | None = None, limit: int = 100) -> list[CommitRecord]:
-        args = [f"--max-count={limit}", f"--format={_LOG_FORMAT}", "--name-only"]
-        if since_sha:
-            args += ["--end-of-options", f"{_require_sha(since_sha)}..HEAD"]
-        raw = self._repo.git.log(*args)
-        return self._parse_log(raw)
+    def head_sha(self) -> str:
+        """The commit HEAD points at now; a run pins its range to it."""
+        return self._repo.git.rev_parse("--verify", "HEAD^{commit}").strip()
+
+    def commits_since(
+        self,
+        since_sha: str | None = None,
+        limit: int = 100,
+        *,
+        until_sha: str | None = None,
+        offset: int = 0,
+    ) -> list[CommitRecord]:
+        """One page of the commits in ``since_sha..until_sha`` (``HEAD`` when
+        ``until_sha`` is None), oldest first with every parent before its children.
+
+        P2: ``git log --max-count`` is newest first, so a backlog larger than
+        ``limit`` returned only its newest commits and the cursor then skipped the
+        rest for good. Pages are now cut from the oldest end, and ``offset`` walks
+        one range pinned by ``until_sha`` without gaps or repeats.
+        """
+        if limit < 1:
+            raise ValueError("commit page limit must be at least one")
+        if offset < 0:
+            raise ValueError("commit page offset must not be negative")
+        end = _require_sha(until_sha) if until_sha is not None else "HEAD"
+        revision_range = f"{_require_sha(since_sha)}..{end}" if since_sha else end
+        listed = self._repo.git.rev_list("--reverse", "--topo-order", "--end-of-options", revision_range)
+        return self._read_commits(listed.split()[offset : offset + limit])
+
+    def _read_commits(self, shas: list[str]) -> list[CommitRecord]:
+        """Read the given commits in the given order, in argv-sized chunks."""
+        commits: list[CommitRecord] = []
+        for start in range(0, len(shas), _LOG_CHUNK):
+            chunk = shas[start : start + _LOG_CHUNK]
+            raw = self._repo.git.log(
+                "--no-walk=unsorted", f"--format={_LOG_FORMAT}", "--name-only", "--end-of-options", *chunk
+            )
+            commits.extend(self._parse_log(raw))
+        return commits
 
     def commits_between(
         self,

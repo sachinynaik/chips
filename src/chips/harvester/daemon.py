@@ -94,19 +94,32 @@ class HarvesterDaemon:
     def run_once(self, limit: int = 100) -> int:
         """Process new commits since last run. Returns count of memories written.
 
-        `limit` bounds `git log --max-count`. The default matches the poll
-        loop's per-cycle expectations; pass a much larger value for a
-        one-time backfill call so `since_sha=None` doesn't silently cap at
-        the newest 100 commits and skip everything older.
+        `limit` is the page size: each page of at most `limit` commits is
+        ingested and committed in its own transaction. One run reads every
+        commit pending in the range pinned at its start, oldest first, so a
+        backlog larger than `limit` is never skipped (P2). Commits that land
+        while the run is going are left for the next run.
         """
+        if limit < 1:
+            raise ValueError("commit page limit must be at least one")
         run_id = self._status_repository.mark_started(
             poll_interval_seconds=self._poll_interval
         )
         try:
             since_sha = self._last_ingested_sha()
             reader = GitReader(self._repo_path)
-            commits = reader.commits_since(since_sha=since_sha, limit=limit)
-            return self._process_commits(commits, run_id)
+            until_sha = reader.head_sha()
+            written = 0
+            offset = 0
+            while True:
+                commits = reader.commits_since(
+                    since_sha=since_sha, limit=limit, until_sha=until_sha, offset=offset
+                )
+                last_page = len(commits) < limit
+                written += self._process_commits(commits, run_id, finalize_status=last_page)
+                if last_page:
+                    return written
+                offset += len(commits)
         except Exception as exc:
             self._mark_run_failed(exc, run_id)
             raise

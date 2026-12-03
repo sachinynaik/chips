@@ -278,7 +278,10 @@ def test_daemon_run_once_defaults_limit_to_100():
             with patch("chips.harvester.daemon.MemoryRepository"):
                 mock_reader.return_value.commits_since.return_value = []
                 daemon.run_once()
-    mock_reader.return_value.commits_since.assert_called_once_with(since_sha=None, limit=100)
+    head = mock_reader.return_value.head_sha.return_value
+    mock_reader.return_value.commits_since.assert_called_once_with(
+        since_sha=None, limit=100, until_sha=head, offset=0
+    )
 
 
 def test_daemon_run_once_passes_explicit_limit_through_for_backfill():
@@ -288,7 +291,65 @@ def test_daemon_run_once_passes_explicit_limit_through_for_backfill():
             with patch("chips.harvester.daemon.MemoryRepository"):
                 mock_reader.return_value.commits_since.return_value = []
                 daemon.run_once(limit=100_000)
-    mock_reader.return_value.commits_since.assert_called_once_with(since_sha=None, limit=100_000)
+    head = mock_reader.return_value.head_sha.return_value
+    mock_reader.return_value.commits_since.assert_called_once_with(
+        since_sha=None, limit=100_000, until_sha=head, offset=0
+    )
+
+
+# P2: a backlog larger than `limit` used to lose everything but the newest page.
+# One run now pages through every pending commit of the range pinned at its start.
+
+def test_daemon_run_once_ingests_a_backlog_larger_than_the_limit_in_one_run():
+    status_repo = MagicMock()
+    run_id = UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+    status_repo.mark_started.return_value = run_id
+    daemon = _daemon(status_repository=status_repo)
+    daemon._harvester_store.latest_ingested_sha.return_value = "c" * 40
+    backlog = [_commit(sha=f"{i:040x}", message=f"fix {i}") for i in range(7)]
+    pages = {0: backlog[0:3], 3: backlog[3:6], 6: backlog[6:7]}
+
+    with patch("chips.harvester.daemon.GitReader") as mock_reader:
+        reader = mock_reader.return_value
+        reader.head_sha.return_value = "d" * 40
+        reader.commits_since.side_effect = lambda **kw: pages[kw["offset"]]
+        with patch("chips.harvester.daemon.GitIngestion") as ingestion:
+            with patch("chips.harvester.daemon.MemoryRepository"):
+                count = daemon.run_once(limit=3)
+
+    assert count == 7
+    assert [c.kwargs for c in reader.commits_since.call_args_list] == [
+        {"since_sha": "c" * 40, "limit": 3, "until_sha": "d" * 40, "offset": offset}
+        for offset in (0, 3, 6)
+    ]
+    ingested = [c.args[0] for c in ingestion.return_value.ingest_commits.call_args_list]
+    assert ingested == [backlog[0:3], backlog[3:6], backlog[6:7]]
+    status_repo.mark_succeeded.assert_called_once_with(run_id, poll_interval_seconds=60)
+    status_repo.mark_failed.assert_not_called()
+
+
+def test_daemon_run_once_finishes_on_an_empty_page_after_an_exact_multiple():
+    status_repo = MagicMock()
+    status_repo.mark_started.return_value = UUID("cccccccc-cccc-cccc-cccc-cccccccccccc")
+    daemon = _daemon(status_repository=status_repo)
+    backlog = [_commit(sha=f"{i:040x}") for i in range(4)]
+    pages = {0: backlog[0:2], 2: backlog[2:4], 4: []}
+
+    with patch("chips.harvester.daemon.GitReader") as mock_reader:
+        mock_reader.return_value.commits_since.side_effect = lambda **kw: pages[kw["offset"]]
+        with patch("chips.harvester.daemon.GitIngestion"):
+            with patch("chips.harvester.daemon.MemoryRepository"):
+                assert daemon.run_once(limit=2) == 4
+
+    status_repo.mark_succeeded.assert_called_once()
+
+
+def test_daemon_run_once_refuses_a_limit_below_one_before_starting_a_run():
+    status_repo = MagicMock()
+    daemon = _daemon(status_repository=status_repo)
+    with pytest.raises(ValueError, match="limit"):
+        daemon.run_once(limit=0)
+    status_repo.mark_started.assert_not_called()
 
 
 def test_daemon_marks_started_and_succeeded_even_when_no_new_commits():

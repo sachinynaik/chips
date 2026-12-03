@@ -69,6 +69,127 @@ def test_commits_since_respects_limit(local_repo_dir):
     assert len(commits) == 3
 
 
+def _commit_at(repo, path, name, message, day):
+    (path / name).write_text(f"{message}\n")
+    repo.index.add([name])
+    stamp = f"{1_767_268_800 + day * 86_400} +0000"  # 2026-01-01 + day, one distinct date per commit
+    return repo.index.commit(message, author_date=stamp, commit_date=stamp)
+
+
+def _read_in_pages(reader, since_sha, limit):
+    """Page through one pinned range the way HarvesterDaemon.run_once does."""
+    until = reader.head_sha()
+    seen: list[str] = []
+    for _ in range(50):
+        page = reader.commits_since(since_sha=since_sha, limit=limit, until_sha=until, offset=len(seen))
+        seen.extend(c.sha for c in page)
+        if len(page) < limit:
+            return seen
+    raise AssertionError("paging never finished")
+
+
+def test_commits_since_never_skips_a_backlog_larger_than_the_limit(local_repo_dir):
+    # P2: `git log --max-count` is newest first, so a backlog bigger than the
+    # limit returned the newest commits, the cursor jumped past the rest, and the
+    # older ones were never ingested.
+    repo = _make_repo(local_repo_dir)
+    base = _commit_at(repo, local_repo_dir, "base.py", "base", 1)
+    backlog = [_commit_at(repo, local_repo_dir, f"f{i}.py", f"c{i}", 2 + i).hexsha for i in range(7)]
+
+    seen = _read_in_pages(GitReader(str(local_repo_dir)), base.hexsha, limit=3)
+
+    assert seen == backlog
+
+
+def test_commits_since_pages_stay_on_the_pinned_head_while_head_moves(local_repo_dir):
+    repo = _make_repo(local_repo_dir)
+    base = _commit_at(repo, local_repo_dir, "base.py", "base", 1)
+    pinned = [_commit_at(repo, local_repo_dir, f"f{i}.py", f"c{i}", 2 + i).hexsha for i in range(4)]
+    reader = GitReader(str(local_repo_dir))
+    until = reader.head_sha()
+
+    first = reader.commits_since(since_sha=base.hexsha, limit=2, until_sha=until, offset=0)
+    _commit_at(repo, local_repo_dir, "late.py", "late", 20)  # lands mid-run
+    second = reader.commits_since(since_sha=base.hexsha, limit=2, until_sha=until, offset=2)
+    third = reader.commits_since(since_sha=base.hexsha, limit=2, until_sha=until, offset=4)
+
+    assert [c.sha for c in first + second] == pinned
+    assert third == []
+
+
+@pytest.mark.parametrize("kwargs", [{"limit": 0}, {"offset": -1}, {"until_sha": "--output=/tmp/x"}])
+def test_commits_since_refuses_a_bad_page(kwargs):
+    reader, recorder = _reader_with_recording_git()
+    with pytest.raises(ValueError):
+        reader.commits_since(**kwargs)
+    assert recorder.calls == []
+
+
+def test_commits_since_returns_the_oldest_commits_first_when_capped(local_repo_dir):
+    repo = _make_repo(local_repo_dir)
+    shas = [_commit_at(repo, local_repo_dir, f"f{i}.py", f"c{i}", 1 + i).hexsha for i in range(5)]
+
+    first_page = GitReader(str(local_repo_dir)).commits_since(limit=2)
+
+    assert [c.sha for c in first_page] == shas[:2]
+
+
+def test_commits_since_pages_through_merges_without_gaps_or_repeats(local_repo_dir):
+    repo = _make_repo(local_repo_dir)
+    base = _commit_at(repo, local_repo_dir, "base.py", "base", 1)
+    main = repo.active_branch
+    side = repo.create_head("side", base.hexsha)
+    side.checkout()
+    side_shas = [_commit_at(repo, local_repo_dir, f"s{i}.py", f"s{i}", 2 + i).hexsha for i in range(3)]
+    main.checkout()
+    main_shas = [_commit_at(repo, local_repo_dir, f"m{i}.py", f"m{i}", 5 + i).hexsha for i in range(2)]
+    repo.git.merge("side", "--no-ff", "-m", "merge side")
+    merge_sha = repo.head.commit.hexsha
+    tail = _commit_at(repo, local_repo_dir, "tail.py", "tail", 9).hexsha
+
+    seen = _read_in_pages(GitReader(str(local_repo_dir)), base.hexsha, limit=2)
+
+    assert len(seen) == len(set(seen))
+    assert set(seen) == {*side_shas, *main_shas, merge_sha, tail}
+    order = {sha: i for i, sha in enumerate(seen)}
+    for commit in repo.iter_commits(f"{base.hexsha}..HEAD"):
+        for parent in commit.parents:
+            if parent.hexsha in order:
+                assert order[parent.hexsha] < order[commit.hexsha]  # parents before children
+
+
+def test_commits_since_keeps_parents_first_when_a_child_is_dated_before_its_parent(local_repo_dir):
+    # Author and commit dates are not monotone (rebase, cherry-pick, clock skew).
+    # Date order would put this side commit before its own parent, so a page could
+    # hold a child whose parent is only on the next page.
+    repo = _make_repo(local_repo_dir)
+    base = _commit_at(repo, local_repo_dir, "base.py", "base", 1)
+    parent = _commit_at(repo, local_repo_dir, "p.py", "parent", 5).hexsha
+    main = repo.active_branch
+    repo.create_head("side", parent).checkout()
+    skewed = _commit_at(repo, local_repo_dir, "s.py", "skewed child", 3).hexsha
+    main.checkout()
+    _commit_at(repo, local_repo_dir, "m.py", "main", 6)
+    repo.git.merge("side", "--no-ff", "-m", "merge side")
+
+    seen = _read_in_pages(GitReader(str(local_repo_dir)), base.hexsha, limit=10)
+
+    assert seen.index(parent) < seen.index(skewed)
+
+
+def test_commits_since_reads_a_page_larger_than_one_argv_chunk(local_repo_dir, monkeypatch):
+    import chips.harvester.git_reader as git_reader
+
+    monkeypatch.setattr(git_reader, "_LOG_CHUNK", 2)
+    repo = _make_repo(local_repo_dir)
+    shas = [_commit_at(repo, local_repo_dir, f"f{i}.py", f"c{i}", 1 + i).hexsha for i in range(5)]
+
+    commits = GitReader(str(local_repo_dir)).commits_since(limit=10)
+
+    assert [c.sha for c in commits] == shas
+    assert [c.files_changed for c in commits] == [[f"f{i}.py"] for i in range(5)]
+
+
 def test_commits_between_uses_an_explicit_bounded_git_range(local_repo_dir):
     repo = _make_repo(local_repo_dir)
     (local_repo_dir / "first.py").write_text("1\n")
