@@ -177,6 +177,14 @@ def _run_codex_process(
             stdout=f"{stdout or partial}\n[evaluator] codex timed out after {timeout_seconds} seconds",
             returncode=124,
         )
+    except BaseException:
+        # T2: any other way out of communicate() (Ctrl-C, a broken stdin pipe, a
+        # read error) must not leave the agent tree editing the arm worktree.
+        # Only while unreaped: once reaped, the pid and POSIX group id may name
+        # another process.
+        if process.returncode is None:
+            _kill_process_tree(process)
+        raise
     return CodexProcessOutput(stdout=stdout, returncode=process.returncode)
 
 
