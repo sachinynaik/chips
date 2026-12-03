@@ -4,6 +4,7 @@ import json
 import subprocess
 
 from chips.harvester.enrichment.models import AnalyzerStatus
+from chips.process_tree import run_killing_tree
 
 
 class PyreflyAnalyzer:
@@ -51,7 +52,7 @@ class PyreflyAnalyzer:
         if self._config_path:
             cmd.extend(["--config", self._config_path])
         try:
-            result = subprocess.run(
+            result = run_killing_tree(
                 cmd,
                 cwd=self._repo_path,
                 capture_output=True,
@@ -78,7 +79,7 @@ class PyreflyAnalyzer:
         if self._config_path:
             cmd.extend(["--config", self._config_path])
         try:
-            result = subprocess.run(
+            result = run_killing_tree(
                 cmd,
                 cwd=self._repo_path,
                 capture_output=True,

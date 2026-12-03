@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import subprocess
 from unittest.mock import patch
 
 from chips.harvester.enrichment.clones import JscpdAnalyzer
+from chips.harvester.enrichment.models import AnalyzerStatus
 
 
 # ---------------------------------------------------------------------------
@@ -189,3 +191,15 @@ def test_last_status_failed_when_output_missing() -> None:
     with patch.object(analyzer, "_run_jscpd", side_effect=FileNotFoundError("no output file")):
         analyzer.analyze(["src/foo.py"])
     assert analyzer.last_status == "failed"
+
+def test_a_jscpd_timeout_runs_through_the_tree_killing_runner() -> None:
+    # L18: subprocess.run(timeout=...) killed only jscpd's node shim, not its tree.
+    analyzer = JscpdAnalyzer(repo_path="/tmp/repo")
+    with patch(
+        "chips.harvester.enrichment.clones.run_killing_tree",
+        side_effect=subprocess.TimeoutExpired(["jscpd"], 120),
+    ) as runner:
+        result = analyzer.analyze(["src/foo.py"])
+    assert result == []
+    assert runner.call_count == 1
+    assert analyzer.last_status == AnalyzerStatus.TIMED_OUT.value

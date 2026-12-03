@@ -3,6 +3,7 @@ import json
 import subprocess
 
 from chips.harvester.enrichment.models import AnalyzerStatus
+from chips.process_tree import run_killing_tree
 
 class SemgrepAnalyzer:
     def __init__(self, config: str = "auto") -> None:
@@ -18,7 +19,7 @@ class SemgrepAnalyzer:
         if not file_paths:
             return []
         try:
-            result = subprocess.run(
+            result = run_killing_tree(
                 ["semgrep", "--json", f"--config={self._config}"] + file_paths,
                 capture_output=True,
                 text=True,

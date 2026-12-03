@@ -4,6 +4,7 @@ import json
 import subprocess
 
 from chips.harvester.enrichment.models import AnalyzerStatus
+from chips.process_tree import run_killing_tree
 
 _SEVERITY_ORDER = {"LOW": 0, "MEDIUM": 1, "HIGH": 2}
 
@@ -48,7 +49,7 @@ class BanditAnalyzer:
             return []
 
         try:
-            result = subprocess.run(
+            result = run_killing_tree(
                 ["bandit", "-f", "json", "--severity-level", "low"] + py_files,
                 capture_output=True,
                 text=True,
