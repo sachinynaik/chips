@@ -1,0 +1,102 @@
+"""Run a command like ``subprocess.run``, but end its whole process tree (L18, E6).
+
+``subprocess.run(timeout=...)`` kills only the direct child. A grandchild (an
+xdist worker, a server a test started, codex's node process behind a ``.cmd``
+shim) keeps running and can hold the output pipes open, so the call blocks
+past its timeout and the grandchild keeps acting on the worktree.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+import os
+from pathlib import Path
+import subprocess
+import sys
+from typing import Any
+
+_SIGKILL = 9  # signal.SIGKILL; the signal module lacks it on Windows
+_FINAL_READ_SECONDS = 10
+
+
+def kill_process_tree(process: subprocess.Popen[Any]) -> None:
+    """Kill ``process`` and its descendants.
+
+    POSIX relies on ``start_new_session=True`` at spawn, which makes the child's
+    pid its process-group id. Call this only while the child is unreaped: once
+    reaped, the pid (and group id) may name another process.
+    """
+    if sys.platform == "win32":
+        if process.poll() is None:
+            subprocess.run(
+                ["taskkill.exe", "/F", "/T", "/PID", str(process.pid)],
+                capture_output=True,
+                check=False,
+                timeout=10,
+            )
+    else:
+        try:
+            # The group outlives its leader, so kill it even if the child exited.
+            # Safe while the leader is unreaped: a timed-out communicate() does
+            # not reap, so the pid (the group id) cannot have been reused.
+            os.killpg(process.pid, _SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    if process.poll() is None:
+        process.kill()
+
+
+def run_killing_tree(
+    args: Sequence[str],
+    *,
+    input: str | bytes | None = None,
+    capture_output: bool = False,
+    timeout: float | None = None,
+    check: bool = False,
+    cwd: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+    text: bool = False,
+    encoding: str | None = None,
+    errors: str | None = None,
+) -> subprocess.CompletedProcess[Any]:
+    """A shell-free ``subprocess.run`` whose timeout or abort kills the whole tree.
+
+    Raises ``subprocess.TimeoutExpired`` (with whatever output was read) after
+    the tree is killed, and ``CalledProcessError`` under ``check=True``, exactly
+    as ``subprocess.run`` does, so callers keep their existing handlers.
+    """
+    pipe = subprocess.PIPE if capture_output else None
+    process = subprocess.Popen(
+        list(args),
+        stdin=subprocess.PIPE if input is not None else None,
+        stdout=pipe,
+        stderr=pipe,
+        cwd=cwd,
+        env=dict(env) if env is not None else None,
+        text=text,
+        encoding=encoding,
+        errors=errors,
+        # POSIX: the child leads its own group, so the tree can be killed.
+        start_new_session=sys.platform != "win32",
+    )
+    try:
+        stdout, stderr = process.communicate(input, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        kill_process_tree(process)
+        try:
+            stdout, stderr = process.communicate(timeout=_FINAL_READ_SECONDS)
+        except subprocess.TimeoutExpired:
+            # Something outside the killed tree still holds the pipes.
+            stdout, stderr = error.output, error.stderr
+        raise subprocess.TimeoutExpired(
+            process.args, timeout or 0, output=stdout, stderr=stderr
+        ) from None
+    except BaseException:
+        # Ctrl-C, a broken stdin pipe, a read error: never leave the tree running.
+        if process.returncode is None:
+            kill_process_tree(process)
+        raise
+    completed = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
+    if check:
+        completed.check_returncode()
+    return completed

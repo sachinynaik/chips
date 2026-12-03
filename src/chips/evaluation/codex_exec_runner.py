@@ -25,6 +25,7 @@ from chips.evaluation.forward_execution import (
     ForwardArmRequest,
     ForwardArmSession,
 )
+from chips.process_tree import kill_process_tree as _kill_process_tree
 
 _logger = logging.getLogger(__name__)
 
@@ -204,32 +205,6 @@ def _text(value: object) -> str:
     if isinstance(value, bytes):
         return value.decode(errors="replace")
     return value if isinstance(value, str) else ""
-
-
-_SIGKILL = 9  # signal.SIGKILL; the signal module lacks it on Windows
-
-
-def _kill_process_tree(process: subprocess.Popen[str]) -> None:
-    if sys.platform == "win32":
-        if process.poll() is None:
-            subprocess.run(
-                ["taskkill.exe", "/F", "/T", "/PID", str(process.pid)],
-                capture_output=True,
-                check=False,
-                timeout=10,
-            )
-    else:
-        # The group outlives its leader, so kill it even if the child exited.
-        # start_new_session made the child's pid the group id.
-        try:
-            # The group outlives its leader. Safe while the leader is unreaped:
-            # a timed-out communicate() does not reap, so the pid (the group id)
-            # cannot have been reused. Do not reap before this call.
-            os.killpg(process.pid, _SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-    if process.poll() is None:
-        process.kill()
 
 
 def _command_for(config: CodexExecConfig) -> list[str]:

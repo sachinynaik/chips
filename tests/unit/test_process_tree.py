@@ -1,0 +1,168 @@
+"""run_killing_tree: subprocess.run semantics, but a timeout or abort kills the whole tree (L18)."""
+
+from __future__ import annotations
+
+import inspect
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from uuid import uuid4
+
+import pytest
+
+from chips.evaluation import forward_verifier
+from chips.process_tree import run_killing_tree
+from chips.verifier.pyrefly_execution import execute_pyrefly_check
+from chips.verifier.test_execution import TestCommand, execute_test_command
+
+
+def _grandchild_script(work: Path, *, live_seconds: int) -> tuple[str, Path, Path]:
+    """A child that starts a grandchild, waits until it runs, then idles."""
+    spawned = work / "grandchild-spawned"
+    survived = work / "grandchild-survived"
+    grandchild = (
+        "import pathlib, time; "
+        f"pathlib.Path({str(spawned)!r}).write_text('up'); time.sleep({live_seconds}); "
+        f"pathlib.Path({str(survived)!r}).write_text('alive')"
+    )
+    child = "\n".join(
+        [
+            "import pathlib, subprocess, sys, time",
+            f"subprocess.Popen([sys.executable, '-c', {grandchild!r}])",
+            "deadline = time.monotonic() + 10",
+            f"while not pathlib.Path({str(spawned)!r}).exists() and time.monotonic() < deadline:",
+            "    time.sleep(0.05)",
+            "time.sleep(30)",
+        ]
+    )
+    return child, spawned, survived
+
+
+def _fresh(tmp_path: Path) -> Path:
+    # conftest's tmp_path is a fixed, uncleaned path: a marker from a bad run
+    # would fail every later run (ci-engineer N1).
+    work = tmp_path / uuid4().hex
+    work.mkdir(parents=True)
+    return work
+
+
+def test_returns_what_subprocess_run_returns() -> None:
+    script = "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"
+
+    completed = run_killing_tree(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=30
+    )
+
+    assert isinstance(completed, subprocess.CompletedProcess)
+    assert completed.returncode == 3
+    assert completed.stdout.strip() == "out"
+    assert completed.stderr.strip() == "err"
+
+
+def test_passes_input_cwd_and_env(tmp_path: Path) -> None:
+    work = _fresh(tmp_path)
+    script = "import os, sys; print(sys.stdin.read(), os.getcwd(), os.environ['PT_PROBE'])"
+
+    completed = run_killing_tree(
+        [sys.executable, "-c", script],
+        input="hello",
+        cwd=work,
+        env={**os.environ, "PT_PROBE": "probe"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    stdin_text, cwd_text, probe = completed.stdout.split()
+    assert (stdin_text, Path(cwd_text).resolve(), probe) == ("hello", work.resolve(), "probe")
+
+
+def test_check_raises_called_process_error() -> None:
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        run_killing_tree(
+            [sys.executable, "-c", "import sys; sys.exit(2)"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+    assert raised.value.returncode == 2
+
+
+def test_timeout_raises_timeout_expired_with_partial_output() -> None:
+    script = "import sys, time; print('partial', flush=True); time.sleep(30)"
+
+    with pytest.raises(subprocess.TimeoutExpired) as raised:
+        run_killing_tree([sys.executable, "-c", script], capture_output=True, text=True, timeout=2)
+
+    output = raised.value.output
+    text = output.decode() if isinstance(output, bytes) else output
+    assert "partial" in (text or "")
+
+
+def test_timeout_leaves_no_grandchild_running(tmp_path: Path) -> None:
+    # subprocess.run kills only the direct child: the grandchild kept running and
+    # held the output pipes, so the call blocked well past its timeout.
+    child, spawned, survived = _grandchild_script(_fresh(tmp_path), live_seconds=5)
+
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_killing_tree([sys.executable, "-c", child], capture_output=True, text=True, timeout=3)
+    elapsed = time.monotonic() - started
+    time.sleep(6)
+
+    assert spawned.exists(), "the grandchild never started, so nothing was tested"
+    assert elapsed < 8, "the final read waited on pipes a surviving grandchild held"
+    assert not survived.exists(), "the grandchild outlived the timeout kill"
+
+
+def test_an_abort_leaves_no_grandchild_running(tmp_path: Path, monkeypatch) -> None:
+    child, spawned, survived = _grandchild_script(_fresh(tmp_path), live_seconds=4)
+    real_communicate = subprocess.Popen.communicate
+
+    def abort_once_the_grandchild_runs(self, input=None, timeout=None):
+        # Only the command under test aborts; taskkill's own run() works normally.
+        if child not in self.args:
+            return real_communicate(self, input, timeout)
+        deadline = time.monotonic() + 10
+        while not spawned.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", abort_once_the_grandchild_runs)
+    with pytest.raises(KeyboardInterrupt):
+        run_killing_tree([sys.executable, "-c", child], capture_output=True, text=True, timeout=60)
+    monkeypatch.undo()
+    time.sleep(6)
+
+    assert spawned.exists(), "the grandchild never started, so nothing was tested"
+    assert not survived.exists(), "the grandchild outlived the abort"
+
+
+def test_verifier_test_command_timeout_leaves_no_grandchild_running(tmp_path: Path) -> None:
+    # L18: execute_test_command defaulted to subprocess.run.
+    child, spawned, survived = _grandchild_script(_fresh(tmp_path), live_seconds=5)
+
+    observation = execute_test_command(
+        TestCommand(check_id="t", command=(sys.executable, "-c", child), timeout_seconds=3)
+    )
+    time.sleep(6)
+
+    assert spawned.exists(), "the grandchild never started, so nothing was tested"
+    assert observation.payload["timed_out"] is True
+    assert not survived.exists(), "the grandchild outlived the verifier timeout"
+
+
+@pytest.mark.parametrize(
+    ("function", "parameter"),
+    [
+        (execute_pyrefly_check, "runner"),
+        (forward_verifier.execute_forward_verification, "run_process"),
+        (forward_verifier.execute_forward_baseline_preflight, "run_process"),
+    ],
+    ids=["pyrefly_check", "forward_verification", "forward_baseline"],
+)
+def test_verifier_entry_points_default_to_the_tree_killing_runner(function, parameter) -> None:
+    assert inspect.signature(function).parameters[parameter].default is run_killing_tree
