@@ -307,6 +307,10 @@ class _FakePopen:
         self.killed = True
         self.returncode = -9
 
+    def wait(self, timeout=None):
+        self.waited = True
+        return self.returncode
+
 
 def _install_popen(monkeypatch, script):
     _FakePopen.instances = []
@@ -531,3 +535,30 @@ def test_process_preserves_caller_g2s2_parent(monkeypatch) -> None:
     _run_codex_process(["codex", "exec"], "task", Path("repo"))
 
     assert _FakePopen.instances[0].kwargs["env"]["G2S2_CLI_PID"] == "caller-owned"
+
+def test_a_failing_tree_kill_does_not_replace_the_abort(monkeypatch) -> None:
+    # R7: the kill ran outside any try, so a taskkill timeout replaced the
+    # KeyboardInterrupt the caller had to see.
+    _install_popen(monkeypatch, [KeyboardInterrupt()])
+
+    def kill_times_out(process):
+        raise subprocess.TimeoutExpired(["taskkill.exe"], 10)
+
+    monkeypatch.setattr("chips.evaluation.codex_exec_runner._kill_process_tree", kill_times_out)
+
+    with pytest.raises(KeyboardInterrupt):
+        _run_codex_process(["codex", "exec"], "task", Path("repo"), timeout_seconds=5.0)
+
+
+def test_an_abort_reaps_the_killed_agent(monkeypatch) -> None:
+    # R7: nothing waited for the killed child, leaving a zombie until GC.
+    _install_popen(monkeypatch, [RuntimeError("boom")])
+    monkeypatch.setattr("chips.evaluation.codex_exec_runner.sys.platform", "linux")
+    monkeypatch.setattr(
+        "chips.evaluation.codex_exec_runner.os.killpg", lambda pgid, sig: None, raising=False
+    )
+
+    with pytest.raises(RuntimeError, match="boom"):
+        _run_codex_process(["codex", "exec"], "task", Path("repo"), timeout_seconds=5.0)
+
+    assert getattr(_FakePopen.instances[0], "waited", False) is True

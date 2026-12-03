@@ -183,7 +183,16 @@ def _run_codex_process(
         # Only while unreaped: once reaped, the pid and POSIX group id may name
         # another process.
         if process.returncode is None:
-            _kill_process_tree(process)
+            # R7: a kill that fails (a taskkill timeout) must not replace the
+            # abort the caller has to see, and the killed child is reaped.
+            try:
+                _kill_process_tree(process)
+            except Exception:
+                pass
+            try:
+                process.wait(timeout=5)
+            except Exception:
+                pass
         raise
     return CodexProcessOutput(stdout=stdout, returncode=process.returncode)
 
