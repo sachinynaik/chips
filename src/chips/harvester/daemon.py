@@ -158,6 +158,9 @@ class HarvesterDaemon:
         left the oldest commits of a longer range unreplayed, and nothing said so.
         Each page commits on its own; a failed page leaves earlier pages in
         truth, and re-running the replay skips them (they are not new to truth).
+
+        Replay writes no memory for a commit already in truth, so it cannot
+        regenerate lost or re-embedded memories (L22).
         """
         try:
             reader = GitReader(self._repo_path)
