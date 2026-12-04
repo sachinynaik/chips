@@ -541,6 +541,8 @@ class PostgresHarvesterStore:
         limit: int = 10,
         tenant_id: str | None = None,
     ) -> list[tuple[str, str, int, datetime | None]]:
+        if tenant_id is not None:
+            return []  # pairs are global (no tenant written): a tenant gets none, unread (V6, P1)
         scoped = build_tenant_scope(
             ["(file_a = ANY(%s) OR file_b = ANY(%s))"],
             [files, files],
@@ -571,6 +573,8 @@ class PostgresHarvesterStore:
         tenant_id: str | None = None,
     ) -> list[tuple[str, str, int, datetime | None]]:
         """Return only co-change counterparts that are conventional test paths."""
+        if tenant_id is not None:
+            return []  # pairs are global (no tenant written): a tenant gets none, unread (V6, P1)
         scoped = build_tenant_scope(
             [
                 """(
@@ -651,15 +655,14 @@ class PostgresHarvesterStore:
         limit: int = 10,
         tenant_id: str | None = None,
     ) -> list[tuple[str, str, int]]:
+        if tenant_id is not None:
+            return []  # pairs are global (no tenant written): a tenant gets none, unread (V6, P1)
         scope_pattern = f"%{scope}%" if scope else None
         cochange_conditions = ["(file_a ILIKE '%test%' OR file_b ILIKE '%test%')"]
         cochange_params: list[object] = []
         if scope_pattern:
             cochange_conditions.append("(file_a ILIKE %s OR file_b ILIKE %s)")
             cochange_params.extend([scope_pattern, scope_pattern])
-        if tenant_id is not None:
-            cochange_conditions.append("tenant_id = %s")
-            cochange_params.append(tenant_id)
         cochange_params.append(limit)
         query = sql.SQL(
             """

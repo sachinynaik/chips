@@ -440,3 +440,49 @@ without `CONCURRENTLY`, so it locks writes to the table while it builds. The app
 **When it becomes a defect:** 035 — applying it to a large, live `cortex_git_commits` while the harvester
 writes. The triggers — when the append-only tables are relied on as audit evidence against an operator
 with `TRUNCATE` rights. The docstring never affects behavior.
+
+## L21 — Incremental snapshots can differ from a rebuild when commits arrive out of date order
+
+**Location:** `src/chips/harvester/ingestion.py` (`_fold_cochange_and_file_signals`,
+`rebuild_derived_from_truth`), `src/chips/harvester/daemon.py` (`run_once` paging)
+**Status:** ACCEPTED 2026-12-04 (review finding R2) — measured by a strict-xfail test,
+`tests/harvester/test_git_ingestion.py::test_rebuild_matches_incremental_when_a_later_dated_batch_is_ingested_first`.
+**Behavior:** each ingested batch folds its commits in `(committed_at, sha)` order, and a rebuild
+folds all of truth in that order. A run's pages are cut in topological order, and separate polls
+also ingest in arrival order. So a commit dated later than one ingested after it (a side branch,
+a rebased or skewed-clock commit) is folded first incrementally but second in a rebuild, and the
+per-commit `cortex_file_signal_snapshots` of the commits in between differ. Final
+`cortex_file_signals` values usually agree; the as-of-commit snapshots do not.
+**When it becomes a defect:** when a snapshot is used as evidence for a specific commit (a
+verifier or reward input reading `basis_sha` snapshots), or when "rebuild equals incremental" is
+asserted on real history with skewed dates.
+**Follow-up:** record an ingestion sequence in truth (`ingested_seq`, needs a migration) and fold
+both paths in that order.
+
+## L22 — Replay does not rebuild memories for commits already in truth
+
+**Location:** `src/chips/harvester/daemon.py` (`_process_commits`, `replay_range`)
+**Status:** ACCEPTED 2026-12-04 (review findings R5, N2).
+**Behavior:** a memory is written only for a commit new to truth, because truth and its memory
+are written in one transaction on the daemon's connection. Replaying a range therefore writes no
+memory for commits already ingested. Replay cannot regenerate memories after a memory-table
+wipe, an archive, or an embedding-model change.
+**When it becomes a defect:** when a `HarvesterDaemon` is given a `harvester_store` on a different
+connection (truth can then commit without its memory, and no later run writes it), or when an
+operator needs to re-embed history.
+**Follow-up:** a separate, explicit re-embed path keyed on sha (idempotent memory writes), rather
+than overloading replay.
+
+## L23 — An agent abort after the agent was reaped can leave its grandchildren running
+
+**Location:** `src/chips/evaluation/codex_exec_runner.py` (`_run_codex_process`),
+`src/chips/process_tree.py` once merged
+**Status:** ACCEPTED 2026-12-04 (review finding R6).
+**Behavior:** the tree kill runs only while the agent process is unreaped, because after a reap
+its pid (and POSIX group id) can name another process. If the agent exits and is reaped during the
+abort (for example Python's interrupt handling waits for it), a grandchild that outlived it keeps
+running. On Windows `taskkill /T` can no longer find it once its parent is gone.
+**When it becomes a defect:** a held-out run aborted by Ctrl-C while a long-lived agent grandchild
+is still editing the arm worktree.
+**Follow-up:** a Windows Job Object with kill-on-close around the agent, and on POSIX a kill of the
+recorded group id while any group member lives.

@@ -187,13 +187,26 @@ def test_commit_query_is_composed_sql_with_scope_and_tenant_params():
     assert params == ("%payments%", _TENANT, 7)
 
 
-def test_cochange_query_is_composed_sql_with_tenant_params():
+def test_cochange_query_is_composed_sql_with_file_params():
     conn = _conn_returning([_COMMIT_ROW], cochange_rows=[])
-    get_diffs_for_scope(conn, tenant_id=_TENANT)
+    get_diffs_for_scope(conn, tenant_id=None)
 
     query, params = conn.execute.call_args_list[1][0]
     assert isinstance(query, sql.Composed)
-    assert params == (["src/auth/service.py"], ["src/auth/service.py"], _TENANT)
+    assert params == (["src/auth/service.py"], ["src/auth/service.py"])
+
+
+def test_a_tenant_caller_gets_its_commits_and_no_cochange_pairs():
+    # cortex_cochange_pairs is a global derived table: no tenant is ever written
+    # to it, so a tenant read of it by path could only show other tenants' counts.
+    # Same explicit rule as git.get_recent_commits (V6): the table is not read.
+    conn = _conn_returning([_COMMIT_ROW], cochange_rows=[("src/auth/service.py", "x.py", 9)])
+    result = get_diffs_for_scope(conn, scope="auth", limit=10, tenant_id=_TENANT)
+
+    assert [c["sha"] for c in result["commits"]] == ["sha1"]
+    assert result["commits"][0]["cochange_pairs"] == []
+    assert conn.execute.call_count == 1
+    assert "cortex_cochange_pairs" not in str(conn.execute.call_args_list[0][0][0])
 
 
 # ---------------------------------------------------------------------------

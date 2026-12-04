@@ -237,12 +237,13 @@ def test_tenant_id_included_in_file_sql_when_given():
     assert _TENANT in params
 
 
-def test_tenant_id_included_in_cochange_sql_when_given():
-    conn = _conn()
-    get_test_context(conn, tenant_id=_TENANT)
-    sql, params = conn.execute.call_args_list[1][0]
-    assert "tenant_id" in str(sql)
-    assert _TENANT in params
+def test_a_tenant_caller_gets_no_cochange_pairs_and_the_pairs_table_is_not_read():
+    # cortex_cochange_pairs is global (no tenant written); see storage.test_cochanges.
+    conn = _conn(file_rows=[_FILE_ROW], cochange_rows=[_COCHANGE_ROW])
+    result = get_test_context(conn, tenant_id=_TENANT)
+    assert result["cochange_pairs"] == []
+    assert conn.execute.call_count == 1
+    assert "cortex_cochange_pairs" not in str(conn.execute.call_args_list[0][0][0])
 
 
 def test_tenant_id_omitted_from_both_queries_when_none():

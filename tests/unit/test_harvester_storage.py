@@ -63,9 +63,7 @@ def test_postgres_store_filters_related_test_cochanges_before_applying_limit() -
     connection.execute.return_value.fetchall.return_value = []
     store = PostgresHarvesterStore(connection)
 
-    assert store.test_cochanges_for_files(
-        ["src/auth.py"], limit=4, tenant_id="tenant-1"
-    ) == []
+    assert store.test_cochanges_for_files(["src/auth.py"], limit=4) == []
 
     statement, params = connection.execute.call_args.args
     rendered = str(statement)
@@ -73,7 +71,28 @@ def test_postgres_store_filters_related_test_cochanges_before_applying_limit() -
     assert "file_a LIKE 'tests/%%'" in rendered
     assert "_test" in rendered
     assert "ORDER BY frequency DESC, file_a ASC, file_b ASC" in rendered
-    assert params == (["src/auth.py"], ["src/auth.py"], "tenant-1", 4)
+    assert params == (["src/auth.py"], ["src/auth.py"], 4)
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda store: store.cochanges_for_files(["src/auth.py"], limit=4, tenant_id="tenant-1"),
+        lambda store: store.test_cochanges_for_files(["src/auth.py"], limit=4, tenant_id="tenant-1"),
+        lambda store: store.test_cochanges(scope="auth", limit=4, tenant_id="tenant-1"),
+    ],
+    ids=["cochanges_for_files", "test_cochanges_for_files", "test_cochanges"],
+)
+def test_postgres_store_gives_a_tenant_no_cochange_pairs_without_reading_them(read) -> None:
+    # cortex_cochange_pairs is a global derived table with no tenant written, so a
+    # tenant read could only show other tenants' counts. The rule is explicit, as in
+    # mcp.tools.git.get_recent_commits (V6): no rows, and the table is not read.
+    connection = MagicMock()
+    connection.execute.return_value.fetchall.return_value = [("src/auth.py", "tests/test_auth.py", 9, None)]
+    store = PostgresHarvesterStore(connection)
+
+    assert read(store) == []
+    connection.execute.assert_not_called()
 
 
 def test_postgres_store_rejects_a_sha_owned_by_another_scope() -> None:
