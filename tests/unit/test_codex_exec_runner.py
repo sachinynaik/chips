@@ -559,6 +559,11 @@ def test_a_failed_kill_on_abort_is_logged_not_hidden(monkeypatch, caplog) -> Non
         raise subprocess.TimeoutExpired(["taskkill.exe"], 10)
 
     monkeypatch.setattr("chips.evaluation.codex_exec_runner._kill_process_tree", kill_times_out)
+    # A DB test earlier in the session runs migrations/env.py, whose fileConfig()
+    # disables every logger that already exists, this one included.
+    import logging
+
+    monkeypatch.setattr(logging.getLogger("chips.evaluation.codex_exec_runner"), "disabled", False)
 
     with caplog.at_level("WARNING", logger="chips.evaluation.codex_exec_runner"):
         with pytest.raises(KeyboardInterrupt):
