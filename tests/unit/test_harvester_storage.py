@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
+from uuid import UUID
 
 import pytest
 
@@ -259,6 +260,9 @@ class _FakeStore:
 
     def latest_ingested_sha(self) -> str | None:
         return None
+
+    def ingested_shas_among(self, shas: list[str]) -> set[str]:
+        return set()
 
     def latest_ingested_commit_cursor(self) -> IngestedCommitCursor | None:
         return self.latest_cursor
@@ -547,6 +551,37 @@ def test_postgres_store_latest_ingested_sha_reads_truth_table():
 
     assert store.latest_ingested_sha() == "sha-last"
     assert "FROM cortex_git_commits" in conn.execute.call_args.args[0]
+
+
+def test_postgres_store_ingested_shas_among_reads_only_the_asked_shas():
+    conn = MagicMock()
+    conn.execute.return_value.fetchall.return_value = [("a" * 40,)]
+
+    store = PostgresHarvesterStore(conn)
+
+    assert store.ingested_shas_among(["a" * 40, "b" * 40]) == {"a" * 40}
+    statement, params = conn.execute.call_args.args
+    assert "FROM cortex_git_commits" in statement and "sha = ANY(%s)" in statement
+    assert params == (["a" * 40, "b" * 40],)
+
+
+def test_postgres_store_ingested_shas_among_asks_nothing_for_no_shas():
+    conn = MagicMock()
+
+    assert PostgresHarvesterStore(conn).ingested_shas_among([]) == set()
+    conn.execute.assert_not_called()
+
+
+def test_postgres_store_ingested_shas_among_stays_in_its_repository_scope():
+    conn = MagicMock()
+    conn.execute.return_value.fetchall.return_value = []
+    scope = RepositoryScope(repository_id=UUID("11111111-1111-1111-1111-111111111111"), tenant_id="t1")
+
+    PostgresHarvesterStore(conn, repository_scope=scope).ingested_shas_among(["a" * 40])
+
+    statement, params = conn.execute.call_args.args
+    assert "repository_id = %s AND tenant_id = %s" in statement.as_string(None)
+    assert params == (["a" * 40], "11111111-1111-1111-1111-111111111111", "t1")
 
 
 def test_postgres_store_latest_ingested_commit_cursor_reads_truth_table():

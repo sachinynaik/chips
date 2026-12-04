@@ -144,6 +144,8 @@ class HarvesterStore(HarvesterReadStore, HarvesterTestContextStore, Protocol):
 
     def latest_ingested_sha(self) -> str | None: ...
 
+    def ingested_shas_among(self, shas: list[str]) -> set[str]: ...
+
     def latest_ingested_commit_cursor(self) -> "IngestedCommitCursor | None": ...
 
 class PostgresHarvesterStore:
@@ -456,6 +458,20 @@ class PostgresHarvesterStore:
         statement += sql.SQL(" ORDER BY committed_at DESC LIMIT 1")
         row = self._conn.execute(statement, params).fetchone()
         return row[0] if row else None
+
+    def ingested_shas_among(self, shas: list[str]) -> set[str]:
+        """Which of ``shas`` are already in truth, in this store's scope (R10)."""
+        if not shas:
+            return set()
+        predicate, params = self._raw_git_scope_predicate()
+        if predicate is None:
+            rows = self._conn.execute(
+                "SELECT sha FROM cortex_git_commits WHERE sha = ANY(%s)", (shas,)
+            ).fetchall()
+        else:
+            statement = sql.SQL("SELECT sha FROM cortex_git_commits WHERE sha = ANY(%s) AND ") + predicate
+            rows = self._conn.execute(statement, (shas, *params)).fetchall()
+        return {row[0] for row in rows}
 
     def latest_ingested_commit_cursor(self) -> "IngestedCommitCursor | None":
         predicate, params = self._raw_git_scope_predicate()

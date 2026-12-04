@@ -112,6 +112,11 @@ class HarvesterDaemon:
         `max_pages` (None: no cap) ends the run after that many pages; the next
         run continues from the cursor, which only ever sits on a prefix closed
         under parents, so nothing is skipped (R1).
+
+        R10: the cursor is the date-latest ingested commit, so the listed range
+        can hold commits already in truth (a future-dated commit, or a merged
+        branch). They are dropped before paging; otherwise they filled every
+        capped page, nothing new was ingested and each run still succeeded.
         """
         if limit < 1:
             raise ValueError("commit page limit must be at least one")
@@ -129,7 +134,11 @@ class HarvesterDaemon:
             pages = 0
             while True:
                 commits = reader.commits_since(
-                    since_sha=since_sha, limit=limit, until_sha=until_sha, offset=offset
+                    since_sha=since_sha,
+                    limit=limit,
+                    until_sha=until_sha,
+                    offset=offset,
+                    known=self._harvester_store.ingested_shas_among,
                 )
                 pages += 1
                 # The reader returns exactly the listed slice or raises (R3), so a

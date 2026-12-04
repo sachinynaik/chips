@@ -287,7 +287,8 @@ def test_daemon_run_once_defaults_limit_to_100():
                 daemon.run_once()
     head = mock_reader.return_value.head_sha.return_value
     mock_reader.return_value.commits_since.assert_called_once_with(
-        since_sha=None, limit=100, until_sha=head, offset=0
+        since_sha=None, limit=100, until_sha=head, offset=0,
+        known=daemon._harvester_store.ingested_shas_among,
     )
 
 
@@ -300,7 +301,8 @@ def test_daemon_run_once_passes_explicit_limit_through_for_backfill():
                 daemon.run_once(limit=100_000)
     head = mock_reader.return_value.head_sha.return_value
     mock_reader.return_value.commits_since.assert_called_once_with(
-        since_sha=None, limit=100_000, until_sha=head, offset=0
+        since_sha=None, limit=100_000, until_sha=head, offset=0,
+        known=daemon._harvester_store.ingested_shas_among,
     )
 
 
@@ -326,7 +328,10 @@ def test_daemon_run_once_ingests_a_backlog_larger_than_the_limit_in_one_run():
 
     assert count == 7
     assert [c.kwargs for c in reader.commits_since.call_args_list] == [
-        {"since_sha": "c" * 40, "limit": 3, "until_sha": "d" * 40, "offset": offset}
+        {
+            "since_sha": "c" * 40, "limit": 3, "until_sha": "d" * 40, "offset": offset,
+            "known": daemon._harvester_store.ingested_shas_among,
+        }
         for offset in (0, 3, 6)
     ]
     ingested = [c.args[0] for c in ingestion.return_value.ingest_commits.call_args_list]
@@ -687,3 +692,75 @@ def test_the_polling_loop_caps_the_pages_of_each_run():
 def test_daemon_refuses_a_page_cap_below_one(max_pages_per_run):
     with pytest.raises(ValueError, match="page cap"):
         _daemon(max_pages_per_run=max_pages_per_run)
+
+
+# ── R10: already-ingested commits never use up a capped run ──────────────────
+
+
+def _truth_store(truth: dict[str, str]) -> MagicMock:
+    """A store whose cursor is the date-latest commit in ``truth`` (sha -> ISO date)."""
+    from datetime import datetime
+
+    store = MagicMock()
+    store.latest_ingested_sha.side_effect = lambda: (
+        max(truth, key=lambda sha: datetime.fromisoformat(truth[sha])) if truth else None
+    )
+    store.ingested_shas_among.side_effect = lambda shas: {sha for sha in shas if sha in truth}
+    return store
+
+
+def test_capped_runs_reach_head_past_a_future_dated_commit():
+    # R10 (apply-sop-builder): the cursor is the date-latest ingested commit. A
+    # future-dated commit early in history makes every later run list again the
+    # commits it already ingested after it; with the page cap those re-reads used
+    # up every page, so no run ingested anything new and each reported success.
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    import git
+
+    path = Path(tempfile.mkdtemp(prefix="chips_daemon_r10_"))
+    try:
+        repo = git.Repo.init(path)
+        with repo.config_writer() as cw:
+            cw.set_value("user", "name", "Tester")
+            cw.set_value("user", "email", "tester@example.invalid")
+        shas = []
+        for index, day in enumerate((1, 100, 2, 3, 4)):  # the second commit is future-dated
+            (path / f"f{index}.txt").write_text(f"{index}\n")
+            repo.index.add([f"f{index}.txt"])
+            stamp = f"{1_767_268_800 + day * 86_400} +0000"
+            shas.append(repo.index.commit(f"fix {index}", author_date=stamp, commit_date=stamp).hexsha)
+
+        truth: dict[str, str] = {}
+
+        def ingest(commits):
+            new = [commit for commit in commits if commit.sha not in truth]
+            truth.update({commit.sha: commit.committed_at for commit in new})
+            return new
+
+        daemon = HarvesterDaemon(
+            conn=_conn(),
+            embedder=_embedder(),
+            repo_path=str(path),
+            harvester_store=_truth_store(truth),
+        )
+        with patch("chips.harvester.daemon.GitIngestion") as ingestion:
+            ingestion.return_value.ingest_commits.side_effect = ingest
+            with patch("chips.harvester.daemon.MemoryRepository"):
+                for _ in shas:
+                    daemon.run_once(limit=1, max_pages=1)
+
+        assert sorted(truth) == sorted(shas)
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def test_run_once_asks_the_store_which_listed_commits_are_already_in_truth():
+    daemon = _daemon()
+    with patch("chips.harvester.daemon.GitReader") as mock_reader:
+        mock_reader.return_value.commits_since.return_value = []
+        daemon.run_once()
+    known = mock_reader.return_value.commits_since.call_args.kwargs["known"]
+    assert known == daemon._harvester_store.ingested_shas_among

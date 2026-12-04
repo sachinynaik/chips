@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -24,6 +25,8 @@ from chips.evaluation.forward_execution import (
     ForwardArmRequest,
     ForwardArmSession,
 )
+
+_logger = logging.getLogger(__name__)
 
 
 def _default_codex_command() -> tuple[str, ...]:
@@ -188,11 +191,11 @@ def _run_codex_process(
             try:
                 _kill_process_tree(process)
             except Exception:
-                pass
+                _logger.warning("could not kill the agent process tree on abort", exc_info=True)
             try:
                 process.wait(timeout=5)
             except Exception:
-                pass
+                _logger.warning("the killed agent was not reaped within 5 seconds", exc_info=True)
         raise
     return CodexProcessOutput(stdout=stdout, returncode=process.returncode)
 

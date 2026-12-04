@@ -1,4 +1,5 @@
 from __future__ import annotations
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 import math
 import re
@@ -47,9 +48,14 @@ _MAX_FILES_FOR_COCHANGE = 100
 
 _SHA = re.compile(r"[0-9a-fA-F]{7,64}")
 
-# Commits per `git log --no-walk` call: 500 full SHAs keep the command line near
-# 20k characters, under the Windows 32k limit.
-_LOG_CHUNK = 500
+# Characters of commit ids per `git log --no-walk` call. The Windows command line
+# holds 32,767; this leaves room for the other arguments. A chunk is sized from
+# the id length, so SHA-256 ids (64 hex) stay under it as well as SHA-1 (R8).
+_LOG_ARGV_BUDGET = 20_000
+
+
+def _log_chunk(shas: list[str]) -> int:
+    return max(1, _LOG_ARGV_BUDGET // (max(len(sha) for sha in shas) + 1))
 
 
 def _check_page(limit: int, offset: int) -> None:
@@ -101,8 +107,9 @@ class GitReader:
         what was listed, so a dropped or invented record must fail, not shift a page.
         """
         commits: list[CommitRecord] = []
-        for start in range(0, len(shas), _LOG_CHUNK):
-            chunk = shas[start : start + _LOG_CHUNK]
+        size = _log_chunk(shas) if shas else 1
+        for start in range(0, len(shas), size):
+            chunk = shas[start : start + size]
             raw = self._repo.git.log(
                 "-z", "--no-walk=unsorted", f"--format={_LOG_FORMAT}", "--name-only", "--end-of-options", *chunk
             )
@@ -116,6 +123,7 @@ class GitReader:
         *,
         until_sha: str | None = None,
         offset: int = 0,
+        known: Callable[[list[str]], Collection[str]] | None = None,
     ) -> list[CommitRecord]:
         """One page of ``since_sha..until_sha`` (``HEAD`` when ``until_sha`` is None),
         oldest first with every parent before its children.
@@ -124,12 +132,35 @@ class GitReader:
         ``limit`` returned only its newest commits and the cursor then skipped the
         rest for good. Pages are cut from the oldest end. A caller reading many
         pages should list the range once (``list_range``) and read slices.
+
+        R10: ``known`` returns which of the listed commits are already ingested.
+        They are dropped before paging, so ``offset`` and ``limit`` count only
+        pending commits. It is asked once per pinned range: asking again after a
+        page was ingested would shrink the list under the offset and skip commits.
+        A subsequence of a parents-first order is still parents first.
         """
         _check_page(limit, offset)
         if since_sha is not None:
             _require_sha(since_sha)  # H9: before any git call
         until = until_sha if until_sha is not None else self.head_sha()
-        return self.read_commits(self.list_range(since_sha, until)[offset : offset + limit])
+        listed = self.list_range(since_sha, until)
+        if known is not None:
+            listed = self._pending(since_sha, until, listed, known)
+        return self.read_commits(listed[offset : offset + limit])
+
+    def _pending(
+        self,
+        since_sha: str | None,
+        until_sha: str,
+        listed: list[str],
+        known: Callable[[list[str]], Collection[str]],
+    ) -> list[str]:
+        cache: dict[tuple[str | None, str], list[str]] = self.__dict__.setdefault("_pending_ranges", {})
+        key = (since_sha, until_sha)
+        if key not in cache:
+            done = set(known(listed)) if listed else set()
+            cache[key] = [sha for sha in listed if sha not in done]
+        return cache[key]
 
     def commits_between(
         self,

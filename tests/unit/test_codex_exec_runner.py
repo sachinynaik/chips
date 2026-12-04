@@ -550,6 +550,23 @@ def test_a_failing_tree_kill_does_not_replace_the_abort(monkeypatch) -> None:
         _run_codex_process(["codex", "exec"], "task", Path("repo"), timeout_seconds=5.0)
 
 
+def test_a_failed_kill_on_abort_is_logged_not_hidden(monkeypatch, caplog) -> None:
+    # root-claude re-review nit: the R7 guard swallowed the kill error silently,
+    # so a surviving agent tree left no trace.
+    _install_popen(monkeypatch, [KeyboardInterrupt()])
+
+    def kill_times_out(process):
+        raise subprocess.TimeoutExpired(["taskkill.exe"], 10)
+
+    monkeypatch.setattr("chips.evaluation.codex_exec_runner._kill_process_tree", kill_times_out)
+
+    with caplog.at_level("WARNING", logger="chips.evaluation.codex_exec_runner"):
+        with pytest.raises(KeyboardInterrupt):
+            _run_codex_process(["codex", "exec"], "task", Path("repo"), timeout_seconds=5.0)
+
+    assert any("kill" in record.getMessage() for record in caplog.records)
+
+
 def test_an_abort_reaps_the_killed_agent(monkeypatch) -> None:
     # R7: nothing waited for the killed child, leaving a zombie until GC.
     _install_popen(monkeypatch, [RuntimeError("boom")])

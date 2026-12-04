@@ -180,7 +180,7 @@ def test_commits_since_keeps_parents_first_when_a_child_is_dated_before_its_pare
 def test_commits_since_reads_a_page_larger_than_one_argv_chunk(local_repo_dir, monkeypatch):
     import chips.harvester.git_reader as git_reader
 
-    monkeypatch.setattr(git_reader, "_LOG_CHUNK", 2)
+    monkeypatch.setattr(git_reader, "_LOG_ARGV_BUDGET", 2 * 41)  # two SHA-1 ids per call
     repo = _make_repo(local_repo_dir)
     shas = [_commit_at(repo, local_repo_dir, f"f{i}.py", f"c{i}", 1 + i).hexsha for i in range(5)]
 
@@ -635,3 +635,79 @@ def test_a_pinned_range_is_listed_once_for_all_its_pages():
 
     assert [c.sha for page in pages for c in page] == fake.listed
     assert fake.rev_list_calls == 1
+
+
+# ── R10: commits already in truth are dropped once per pinned range ──
+
+
+def _counting_reader(fake):
+    reader = GitReader.__new__(GitReader)
+    reader._repo = type("_Repo", (), {"git": fake})()
+    return reader
+
+
+def test_known_commits_are_dropped_before_paging():
+    # R10: re-listed commits already in truth filled every page of a capped run.
+    fake = _CountingGit()
+    reader = _counting_reader(fake)
+    known = set(fake.listed[0:3:2])  # the first and third listed commits
+    asked: list[list[str]] = []
+
+    def in_truth(shas):
+        asked.append(list(shas))
+        return known & set(shas)
+
+    pages = [
+        reader.commits_since(limit=2, until_sha="f" * 40, offset=offset, known=in_truth)
+        for offset in (0, 2)
+    ]
+
+    pending = [sha for sha in fake.listed if sha not in known]
+    assert [[c.sha for c in page] for page in pages] == [pending[0:2], pending[2:3]]
+    assert asked == [fake.listed]
+
+
+def test_pending_commits_stay_fixed_for_the_whole_pinned_range():
+    # Page 1 is ingested before page 2 is read. Asking truth again would drop page
+    # 1's commits from the list, and the offset would then skip pending commits.
+    fake = _CountingGit()
+    reader = _counting_reader(fake)
+    truth: set[str] = set()
+
+    def in_truth(shas):
+        return truth & set(shas)
+
+    seen: list[str] = []
+    while True:
+        page = reader.commits_since(limit=2, until_sha="f" * 40, offset=len(seen), known=in_truth)
+        seen.extend(c.sha for c in page)
+        truth.update(c.sha for c in page)
+        if len(page) < 2:
+            break
+
+    assert seen == fake.listed
+
+
+class _ArgvRecordingGit(_CountingGit):
+    def __init__(self, listed):
+        super().__init__()
+        self.listed = listed
+        self.log_sha_chars: list[int] = []
+
+    def log(self, *args):
+        shas = list(args[args.index("--end-of-options") + 1 :])
+        self.log_sha_chars.append(sum(len(sha) + 1 for sha in shas))
+        return super().log(*args)
+
+
+def test_a_log_call_stays_under_the_windows_command_line_limit_for_sha256():
+    # R8: 500 SHA-256 ids are 32.5k characters of argv, over Windows' 32,767.
+    import chips.harvester.git_reader as git_reader
+
+    fake = _ArgvRecordingGit([f"{i:064x}" for i in range(1, 1201)])
+    reader = _counting_reader(fake)
+
+    commits = reader.read_commits(fake.listed)
+
+    assert [c.sha for c in commits] == fake.listed
+    assert max(fake.log_sha_chars) <= git_reader._LOG_ARGV_BUDGET < 32_767
