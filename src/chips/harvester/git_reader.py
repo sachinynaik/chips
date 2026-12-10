@@ -1,4 +1,5 @@
 from __future__ import annotations
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 import math
 import re
@@ -31,14 +32,11 @@ class FileSignal:
     generated_kind: str | None = None
 
 
-# The format MUST emit the same separators _parse_log splits on: a `===` line
-# before each commit header and a `---` line after it (then --name-only appends
-# the file list). Without them `git log` output has no separators, the whole log
-# parses as a single block, and only the first commit (no files) is returned.
-_COMMIT_SEP = "==="
-_FILE_SEP = "---"
-_LOG_FORMAT = f"{_COMMIT_SEP}%n%H|%an|%aI|%s%n{_FILE_SEP}"
-
+# M2: fields and paths are NUL-delimited (`-z`), so no subject, author or path
+# can split a record, and paths come back verbatim instead of quoted. A commit's
+# tokens are sha, author, date, subject, then its paths (the first one prefixed
+# by a newline); the next requested sha starts the next commit.
+_LOG_FORMAT = "%H%x00%an%x00%aI%x00%s"
 # A commit touching more files than this is a bulk/generated operation (mass
 # import, codegen dump, license-header sweep, vendored drop). Its files did not
 # meaningfully "co-evolve", so pairing them adds only noise to co-change entropy
@@ -49,6 +47,22 @@ _MAX_FILES_FOR_COCHANGE = 100
 
 
 _SHA = re.compile(r"[0-9a-fA-F]{7,64}")
+
+# Characters of commit ids per `git log --no-walk` call. The Windows command line
+# holds 32,767; this leaves room for the other arguments. A chunk is sized from
+# the id length, so SHA-256 ids (64 hex) stay under it as well as SHA-1 (R8).
+_LOG_ARGV_BUDGET = 20_000
+
+
+def _log_chunk(shas: list[str]) -> int:
+    return max(1, _LOG_ARGV_BUDGET // (max(len(sha) for sha in shas) + 1))
+
+
+def _check_page(limit: int, offset: int) -> None:
+    if limit < 1:
+        raise ValueError("commit page limit must be at least one")
+    if offset < 0:
+        raise ValueError("commit page offset must not be negative")
 
 
 def _require_sha(value: str) -> str:
@@ -63,12 +77,90 @@ class GitReader:
         import git
         self._repo = git.Repo(repo_path)
 
-    def commits_since(self, since_sha: str | None = None, limit: int = 100) -> list[CommitRecord]:
-        args = [f"--max-count={limit}", f"--format={_LOG_FORMAT}", "--name-only"]
-        if since_sha:
-            args += ["--end-of-options", f"{_require_sha(since_sha)}..HEAD"]
-        raw = self._repo.git.log(*args)
-        return self._parse_log(raw)
+    def head_sha(self) -> str:
+        """The commit HEAD points at now; a run pins its range to it."""
+        return self._repo.git.rev_parse("--verify", "HEAD^{commit}").strip()
+
+    def list_range(self, since_sha: str | None, until_sha: str) -> list[str]:
+        """Every commit in ``since_sha..until_sha``, oldest first, parents before children.
+
+        Re-listing the whole range for every page made a backlog quadratic in its
+        length (review R1/L1); the listing is cached per pinned range instead.
+        """
+        end = _require_sha(until_sha)
+        start = _require_sha(since_sha) if since_sha else None
+        # A range that ends at a fixed sha never changes, so one listing per reader
+        # serves every page of a run (and every page of a replay).
+        cache: dict[tuple[str | None, str], list[str]] = self.__dict__.setdefault("_listed_ranges", {})
+        key = (start, end)
+        if key not in cache:
+            revision_range = f"{start}..{end}" if start else end
+            cache[key] = self._repo.git.rev_list(
+                "--reverse", "--topo-order", "--end-of-options", revision_range
+            ).split()
+        return cache[key]
+
+    def read_commits(self, shas: list[str]) -> list[CommitRecord]:
+        """Read exactly ``shas``, in that order, in argv-sized chunks.
+
+        Refuses a log that does not return every requested commit: paging counts
+        what was listed, so a dropped or invented record must fail, not shift a page.
+        """
+        commits: list[CommitRecord] = []
+        size = _log_chunk(shas) if shas else 1
+        for start in range(0, len(shas), size):
+            chunk = shas[start : start + size]
+            raw = self._repo.git.log(
+                "-z", "--no-walk=unsorted", f"--format={_LOG_FORMAT}", "--name-only", "--end-of-options", *chunk
+            )
+            commits.extend(self._parse_log(raw, chunk))
+        return commits
+
+    def commits_since(
+        self,
+        since_sha: str | None = None,
+        limit: int = 100,
+        *,
+        until_sha: str | None = None,
+        offset: int = 0,
+        known: Callable[[list[str]], Collection[str]] | None = None,
+    ) -> list[CommitRecord]:
+        """One page of ``since_sha..until_sha`` (``HEAD`` when ``until_sha`` is None),
+        oldest first with every parent before its children.
+
+        P2: ``git log --max-count`` is newest first, so a backlog larger than
+        ``limit`` returned only its newest commits and the cursor then skipped the
+        rest for good. Pages are cut from the oldest end. A caller reading many
+        pages should list the range once (``list_range``) and read slices.
+
+        R10: ``known`` returns which of the listed commits are already ingested.
+        They are dropped before paging, so ``offset`` and ``limit`` count only
+        pending commits. It is asked once per pinned range: asking again after a
+        page was ingested would shrink the list under the offset and skip commits.
+        A subsequence of a parents-first order is still parents first.
+        """
+        _check_page(limit, offset)
+        if since_sha is not None:
+            _require_sha(since_sha)  # H9: before any git call
+        until = until_sha if until_sha is not None else self.head_sha()
+        listed = self.list_range(since_sha, until)
+        if known is not None:
+            listed = self._pending(since_sha, until, listed, known)
+        return self.read_commits(listed[offset : offset + limit])
+
+    def _pending(
+        self,
+        since_sha: str | None,
+        until_sha: str,
+        listed: list[str],
+        known: Callable[[list[str]], Collection[str]],
+    ) -> list[str]:
+        cache: dict[tuple[str | None, str], list[str]] = self.__dict__.setdefault("_pending_ranges", {})
+        key = (since_sha, until_sha)
+        if key not in cache:
+            done = set(known(listed)) if listed else set()
+            cache[key] = [sha for sha in listed if sha not in done]
+        return cache[key]
 
     def commits_between(
         self,
@@ -76,56 +168,50 @@ class GitReader:
         start_exclusive_sha: str,
         end_inclusive_sha: str,
         limit: int,
+        offset: int = 0,
     ) -> list[CommitRecord]:
-        """Read one explicit replay range without following a moving ``HEAD``."""
+        """One page of an explicit replay range, oldest first, never following ``HEAD``.
+
+        M1: this read ``git log --max-count=<limit>`` newest first, so a replay
+        of a longer range ingested only its newest commits.
+        """
         if not start_exclusive_sha.strip() or not end_inclusive_sha.strip():
             raise ValueError("replay range SHA values must not be empty")
-        if limit < 1:
-            raise ValueError("replay range limit must be at least one")
-        args = [
-            f"--max-count={limit}",
-            f"--format={_LOG_FORMAT}",
-            "--name-only",
-            "--end-of-options",
-            f"{_require_sha(start_exclusive_sha)}..{_require_sha(end_inclusive_sha)}",
-        ]
-        raw = self._repo.git.log(*args)
-        return self._parse_log(raw)
+        _check_page(limit, offset)
+        listed = self.list_range(start_exclusive_sha, end_inclusive_sha)
+        return self.read_commits(listed[offset : offset + limit])
 
-    def _parse_log(self, raw: str) -> list[CommitRecord]:
+    def _parse_log(self, raw: str, shas: list[str]) -> list[CommitRecord]:
+        """Parse one ``-z`` log of exactly ``shas``, anchoring each record on its sha."""
+        tokens = raw.split("\0")
         commits: list[CommitRecord] = []
-        for block in raw.strip().split(_COMMIT_SEP):
-            block = block.strip()
-            if not block:
-                continue
-            lines = block.splitlines()
-            header = lines[0].strip()
-            if not header:
-                continue
-            parts = header.split("|", 3)
-            if len(parts) < 4:
-                continue
-            sha, author, committed_at, message = parts
-
+        position = 0
+        for index, sha in enumerate(shas):
+            while position < len(tokens) and tokens[position] == "":
+                position += 1
+            if position + 3 >= len(tokens) or tokens[position] != sha:
+                raise ValueError(f"git log did not return requested commit {sha}")
+            author, committed_at, message = tokens[position + 1 : position + 4]
+            position += 4
+            following = shas[index + 1] if index + 1 < len(shas) else None
             files: list[str] = []
-            in_files = False
-            for line in lines[1:]:
-                line = line.strip()
-                if line == _FILE_SEP:
-                    in_files = True
-                    continue
-                if in_files and line:
-                    files.append(line)
-
-            commits.append(CommitRecord(
-                sha=sha.strip(),
-                author=author.strip(),
-                committed_at=committed_at.strip(),
-                message=message.strip(),
-                files_changed=files,
-            ))
+            while position < len(tokens) and tokens[position] != following:
+                path = tokens[position]
+                if not files and path.startswith("\n"):
+                    path = path[1:]
+                if path:
+                    files.append(path)
+                position += 1
+            commits.append(
+                CommitRecord(
+                    sha=sha,
+                    author=author,
+                    committed_at=committed_at,
+                    message=message,
+                    files_changed=files,
+                )
+            )
         return commits
-
     def _compute_cochange_pairs(self, commits: list[CommitRecord]) -> list[tuple[str, str, int]]:
         freq: dict[tuple[str, str], int] = {}
         for commit in commits:

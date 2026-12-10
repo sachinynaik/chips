@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
+from uuid import UUID
 
 import pytest
 
@@ -63,9 +64,7 @@ def test_postgres_store_filters_related_test_cochanges_before_applying_limit() -
     connection.execute.return_value.fetchall.return_value = []
     store = PostgresHarvesterStore(connection)
 
-    assert store.test_cochanges_for_files(
-        ["src/auth.py"], limit=4, tenant_id="tenant-1"
-    ) == []
+    assert store.test_cochanges_for_files(["src/auth.py"], limit=4) == []
 
     statement, params = connection.execute.call_args.args
     rendered = str(statement)
@@ -73,7 +72,28 @@ def test_postgres_store_filters_related_test_cochanges_before_applying_limit() -
     assert "file_a LIKE 'tests/%%'" in rendered
     assert "_test" in rendered
     assert "ORDER BY frequency DESC, file_a ASC, file_b ASC" in rendered
-    assert params == (["src/auth.py"], ["src/auth.py"], "tenant-1", 4)
+    assert params == (["src/auth.py"], ["src/auth.py"], 4)
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda store: store.cochanges_for_files(["src/auth.py"], limit=4, tenant_id="tenant-1"),
+        lambda store: store.test_cochanges_for_files(["src/auth.py"], limit=4, tenant_id="tenant-1"),
+        lambda store: store.test_cochanges(scope="auth", limit=4, tenant_id="tenant-1"),
+    ],
+    ids=["cochanges_for_files", "test_cochanges_for_files", "test_cochanges"],
+)
+def test_postgres_store_gives_a_tenant_no_cochange_pairs_without_reading_them(read) -> None:
+    # cortex_cochange_pairs is a global derived table with no tenant written, so a
+    # tenant read could only show other tenants' counts. The rule is explicit, as in
+    # mcp.tools.git.get_recent_commits (V6): no rows, and the table is not read.
+    connection = MagicMock()
+    connection.execute.return_value.fetchall.return_value = [("src/auth.py", "tests/test_auth.py", 9, None)]
+    store = PostgresHarvesterStore(connection)
+
+    assert read(store) == []
+    connection.execute.assert_not_called()
 
 
 def test_postgres_store_rejects_a_sha_owned_by_another_scope() -> None:
@@ -240,6 +260,9 @@ class _FakeStore:
 
     def latest_ingested_sha(self) -> str | None:
         return None
+
+    def ingested_shas_among(self, shas: list[str]) -> set[str]:
+        return set()
 
     def latest_ingested_commit_cursor(self) -> IngestedCommitCursor | None:
         return self.latest_cursor
@@ -528,6 +551,37 @@ def test_postgres_store_latest_ingested_sha_reads_truth_table():
 
     assert store.latest_ingested_sha() == "sha-last"
     assert "FROM cortex_git_commits" in conn.execute.call_args.args[0]
+
+
+def test_postgres_store_ingested_shas_among_reads_only_the_asked_shas():
+    conn = MagicMock()
+    conn.execute.return_value.fetchall.return_value = [("a" * 40,)]
+
+    store = PostgresHarvesterStore(conn)
+
+    assert store.ingested_shas_among(["a" * 40, "b" * 40]) == {"a" * 40}
+    statement, params = conn.execute.call_args.args
+    assert "FROM cortex_git_commits" in statement and "sha = ANY(%s)" in statement
+    assert params == (["a" * 40, "b" * 40],)
+
+
+def test_postgres_store_ingested_shas_among_asks_nothing_for_no_shas():
+    conn = MagicMock()
+
+    assert PostgresHarvesterStore(conn).ingested_shas_among([]) == set()
+    conn.execute.assert_not_called()
+
+
+def test_postgres_store_ingested_shas_among_stays_in_its_repository_scope():
+    conn = MagicMock()
+    conn.execute.return_value.fetchall.return_value = []
+    scope = RepositoryScope(repository_id=UUID("11111111-1111-1111-1111-111111111111"), tenant_id="t1")
+
+    PostgresHarvesterStore(conn, repository_scope=scope).ingested_shas_among(["a" * 40])
+
+    statement, params = conn.execute.call_args.args
+    assert "repository_id = %s AND tenant_id = %s" in statement.as_string(None)
+    assert params == (["a" * 40], "11111111-1111-1111-1111-111111111111", "t1")
 
 
 def test_postgres_store_latest_ingested_commit_cursor_reads_truth_table():

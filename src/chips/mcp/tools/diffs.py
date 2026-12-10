@@ -49,25 +49,22 @@ def get_diffs_for_scope(
     for sha, author, committed_at, message, files_changed in rows:
         files = list(files_changed) if files_changed else []
 
-        cochange_conditions: list[sql.Composable] = [
-            sql.SQL("(file_a = ANY(%s) OR file_b = ANY(%s))")
-        ]
-        cochange_params: list = [files, files]
-        tenant_conditions = []
-        apply_tenant_clause(tenant_conditions, cochange_params, tenant_id)
-        if tenant_conditions:
-            cochange_conditions.append(sql.SQL("tenant_id = %s"))
-
-        cochange_query = sql.SQL(
-            """
-            SELECT file_a, file_b, frequency
-            FROM cortex_cochange_pairs
-            WHERE {}
-            ORDER BY frequency DESC
-            LIMIT 10
-            """
-        ).format(sql.SQL(" AND ").join(cochange_conditions))
-        pairs = conn.execute(cochange_query, tuple(cochange_params)).fetchall()
+        # Same rule as git.get_recent_commits (V6): cortex_cochange_pairs is a
+        # global derived table with no tenant written, so a tenant read of it by
+        # path could only show other tenants' counts. A tenant gets no pairs and
+        # the table is not read, until pairs are tenant-scoped (P1).
+        pairs: list = []
+        if tenant_id is None:
+            cochange_query = sql.SQL(
+                """
+                SELECT file_a, file_b, frequency
+                FROM cortex_cochange_pairs
+                WHERE {}
+                ORDER BY frequency DESC
+                LIMIT 10
+                """
+            ).format(sql.SQL("(file_a = ANY(%s) OR file_b = ANY(%s))"))
+            pairs = conn.execute(cochange_query, (files, files)).fetchall()
 
         commits.append({
             "sha": sha,
@@ -79,6 +76,8 @@ def get_diffs_for_scope(
                 {"file_a": a, "file_b": b, "frequency": f}
                 for a, b, f in pairs
             ],
+            # R4: an empty list withheld from a tenant is not "no partners".
+            "cochange_pairs_withheld": tenant_id is not None,
         })
 
     return {

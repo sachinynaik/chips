@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -24,6 +25,8 @@ from chips.evaluation.forward_execution import (
     ForwardArmRequest,
     ForwardArmSession,
 )
+
+_logger = logging.getLogger(__name__)
 
 
 def _default_codex_command() -> tuple[str, ...]:
@@ -177,6 +180,23 @@ def _run_codex_process(
             stdout=f"{stdout or partial}\n[evaluator] codex timed out after {timeout_seconds} seconds",
             returncode=124,
         )
+    except BaseException:
+        # T2: any other way out of communicate() (Ctrl-C, a broken stdin pipe, a
+        # read error) must not leave the agent tree editing the arm worktree.
+        # Only while unreaped: once reaped, the pid and POSIX group id may name
+        # another process.
+        if process.returncode is None:
+            # R7: a kill that fails (a taskkill timeout) must not replace the
+            # abort the caller has to see, and the killed child is reaped.
+            try:
+                _kill_process_tree(process)
+            except Exception:
+                _logger.warning("could not kill the agent process tree on abort", exc_info=True)
+            try:
+                process.wait(timeout=5)
+            except Exception:
+                _logger.warning("the killed agent was not reaped within 5 seconds", exc_info=True)
+        raise
     return CodexProcessOutput(stdout=stdout, returncode=process.returncode)
 
 

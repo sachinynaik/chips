@@ -307,6 +307,10 @@ class _FakePopen:
         self.killed = True
         self.returncode = -9
 
+    def wait(self, timeout=None):
+        self.waited = True
+        return self.returncode
+
 
 def _install_popen(monkeypatch, script):
     _FakePopen.instances = []
@@ -421,6 +425,103 @@ def test_posix_timeout_leaves_no_grandchild_running(tmp_path) -> None:
     assert not survived.exists(), "the grandchild outlived the timeout kill"
 
 
+@pytest.mark.parametrize(
+    "abort",
+    [KeyboardInterrupt(), BrokenPipeError(32, "stdin closed"), OSError("read failed"), RuntimeError("boom")],
+    ids=["interrupt", "broken_pipe", "os_error", "runtime_error"],
+)
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_an_abort_other_than_a_timeout_kills_the_agent_tree_and_reraises(monkeypatch, abort, platform) -> None:
+    # T2: only TimeoutExpired killed the tree. Any other exception out of
+    # communicate() (Ctrl-C, a broken stdin pipe, a read error) left the agent and
+    # its grandchildren running and editing the arm worktree.
+    taskkills = _install_popen(monkeypatch, [abort])
+    monkeypatch.setattr("chips.evaluation.codex_exec_runner.sys.platform", platform)
+    killed_groups: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        "chips.evaluation.codex_exec_runner.os.killpg",
+        lambda pgid, sig: killed_groups.append((pgid, sig)),
+        raising=False,
+    )
+
+    with pytest.raises(type(abort)):
+        _run_codex_process(["codex", "exec"], "task", Path("repo"), timeout_seconds=5.0)
+
+    if platform == "win32":
+        assert taskkills == [["taskkill.exe", "/F", "/T", "/PID", "4321"]]
+    else:
+        assert killed_groups == [(4321, 9)]
+    assert _FakePopen.instances[0].killed is True
+
+
+def test_an_abort_after_the_agent_was_reaped_does_not_signal_a_reusable_pid(monkeypatch) -> None:
+    # Once reaped, the pid (and the POSIX group id) may belong to another process.
+    class _ReapedThenAbort(_FakePopen):
+        def communicate(self, input=None, timeout=None):
+            self.returncode = 0
+            raise RuntimeError("failed after the agent exited")
+
+    _FakePopen.instances = []
+    monkeypatch.setattr("chips.evaluation.codex_exec_runner.subprocess.Popen", _ReapedThenAbort)
+    taskkills: list = []
+    monkeypatch.setattr(
+        "chips.evaluation.codex_exec_runner.subprocess.run",
+        lambda args, **kwargs: taskkills.append(args) or SimpleNamespace(returncode=0),
+    )
+    monkeypatch.setattr("chips.evaluation.codex_exec_runner.sys.platform", "linux")
+    killed_groups: list = []
+    monkeypatch.setattr(
+        "chips.evaluation.codex_exec_runner.os.killpg",
+        lambda pgid, sig: killed_groups.append((pgid, sig)),
+        raising=False,
+    )
+
+    with pytest.raises(RuntimeError):
+        _run_codex_process(["codex", "exec"], "task", Path("repo"), timeout_seconds=5.0)
+
+    assert killed_groups == [] and taskkills == []
+
+
+def test_an_abort_leaves_no_grandchild_running(tmp_path, monkeypatch) -> None:
+    # Real processes on this OS: taskkill /T on Windows, the process group on POSIX.
+    work = tmp_path / uuid4().hex
+    work.mkdir(parents=True)
+    spawned = work / "grandchild-spawned"
+    survived = work / "grandchild-survived"
+    grandchild = (
+        "import pathlib, time; "
+        f"pathlib.Path({str(spawned)!r}).write_text('up'); time.sleep(4); "
+        f"pathlib.Path({str(survived)!r}).write_text('alive')"
+    )
+    child = "\n".join(
+        [
+            "import subprocess, sys, time",
+            f"subprocess.Popen([sys.executable, '-c', {grandchild!r}])",
+            "time.sleep(30)",
+        ]
+    )
+
+    real_communicate = subprocess.Popen.communicate
+
+    def abort_once_the_grandchild_runs(self, input=None, timeout=None):
+        # Only the agent's own process aborts; taskkill's run() must work normally.
+        if child not in self.args:
+            return real_communicate(self, input, timeout)
+        deadline = time.monotonic() + 10
+        while not spawned.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        raise RuntimeError("evaluator aborted")
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", abort_once_the_grandchild_runs)
+    with pytest.raises(RuntimeError, match="evaluator aborted"):
+        _run_codex_process([sys.executable, "-c", child], "task", work, timeout_seconds=60.0)
+    monkeypatch.undo()
+    time.sleep(6)
+
+    assert spawned.exists(), "the grandchild never started, so nothing was tested"
+    assert not survived.exists(), "the grandchild outlived the abort"
+
+
 @pytest.mark.parametrize("timeout_seconds", [0, -1])
 def test_config_rejects_nonpositive_arm_timeout(timeout_seconds: float) -> None:
     with pytest.raises(ValueError, match="timeout_seconds"):
@@ -434,3 +535,52 @@ def test_process_preserves_caller_g2s2_parent(monkeypatch) -> None:
     _run_codex_process(["codex", "exec"], "task", Path("repo"))
 
     assert _FakePopen.instances[0].kwargs["env"]["G2S2_CLI_PID"] == "caller-owned"
+
+def test_a_failing_tree_kill_does_not_replace_the_abort(monkeypatch) -> None:
+    # R7: the kill ran outside any try, so a taskkill timeout replaced the
+    # KeyboardInterrupt the caller had to see.
+    _install_popen(monkeypatch, [KeyboardInterrupt()])
+
+    def kill_times_out(process):
+        raise subprocess.TimeoutExpired(["taskkill.exe"], 10)
+
+    monkeypatch.setattr("chips.evaluation.codex_exec_runner._kill_process_tree", kill_times_out)
+
+    with pytest.raises(KeyboardInterrupt):
+        _run_codex_process(["codex", "exec"], "task", Path("repo"), timeout_seconds=5.0)
+
+
+def test_a_failed_kill_on_abort_is_logged_not_hidden(monkeypatch, caplog) -> None:
+    # root-claude re-review nit: the R7 guard swallowed the kill error silently,
+    # so a surviving agent tree left no trace.
+    _install_popen(monkeypatch, [KeyboardInterrupt()])
+
+    def kill_times_out(process):
+        raise subprocess.TimeoutExpired(["taskkill.exe"], 10)
+
+    monkeypatch.setattr("chips.evaluation.codex_exec_runner._kill_process_tree", kill_times_out)
+    # A DB test earlier in the session runs migrations/env.py, whose fileConfig()
+    # disables every logger that already exists, this one included.
+    import logging
+
+    monkeypatch.setattr(logging.getLogger("chips.evaluation.codex_exec_runner"), "disabled", False)
+
+    with caplog.at_level("WARNING", logger="chips.evaluation.codex_exec_runner"):
+        with pytest.raises(KeyboardInterrupt):
+            _run_codex_process(["codex", "exec"], "task", Path("repo"), timeout_seconds=5.0)
+
+    assert any("kill" in record.getMessage() for record in caplog.records)
+
+
+def test_an_abort_reaps_the_killed_agent(monkeypatch) -> None:
+    # R7: nothing waited for the killed child, leaving a zombie until GC.
+    _install_popen(monkeypatch, [RuntimeError("boom")])
+    monkeypatch.setattr("chips.evaluation.codex_exec_runner.sys.platform", "linux")
+    monkeypatch.setattr(
+        "chips.evaluation.codex_exec_runner.os.killpg", lambda pgid, sig: None, raising=False
+    )
+
+    with pytest.raises(RuntimeError, match="boom"):
+        _run_codex_process(["codex", "exec"], "task", Path("repo"), timeout_seconds=5.0)
+
+    assert getattr(_FakePopen.instances[0], "waited", False) is True

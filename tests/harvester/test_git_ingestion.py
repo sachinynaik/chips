@@ -2,6 +2,8 @@
 
 from uuid import UUID
 
+import pytest
+
 from chips.harvester.git_reader import CommitRecord
 from chips.harvester.ingestion import GitIngestion
 from chips.harvester.repository_scope import RepositoryScope
@@ -93,6 +95,16 @@ def test_ingest_commit_stored_in_db(conn):
     ).fetchone()
     assert row is not None
     assert row[0] == "abc001"
+
+
+def test_ingest_returns_only_the_commits_new_to_truth(conn):
+    ingestion = GitIngestion(conn)
+    first = _make_commit("abc0n1", ["src/a.py"])
+    second = _make_commit("abc0n2", ["src/b.py"])
+
+    assert ingestion.ingest_commits([first]) == [first]
+    assert ingestion.ingest_commits([first, second]) == [second]
+    assert ingestion.ingest_commits([]) == []
 
 
 def test_ingest_is_idempotent(conn):
@@ -543,3 +555,47 @@ def test_rebuild_reproduces_as_of_commit_entropy_across_batch_boundaries(conn):
     }
     assert conn.execute(snapshot_query).fetchall() == incremental_snapshots
     assert conn.execute(signal_query).fetchall() == incremental_signals
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "L21: batches fold in (committed_at, sha) order but pages are cut in topo "
+        "order, so a later-dated commit ingested first changes earlier-dated "
+        "snapshots; a rebuild folds all of truth by date. Fix: fold by ingestion "
+        "order (needs an ingested_seq migration)."
+    ),
+)
+def test_rebuild_matches_incremental_when_a_later_dated_batch_is_ingested_first(conn):
+    # Review R2 (apply-sop-builder): a side-branch commit dated after main-line
+    # commits can sort before them in topo order and land in an earlier page.
+    def commit(sha: str, when: str, partner: str) -> CommitRecord:
+        return CommitRecord(
+            sha=sha,
+            author="test",
+            committed_at=when,
+            message=f"feat: {sha}",
+            files_changed=["src/skew_focal.py", f"src/{partner}.py"],
+        )
+
+    later = [
+        commit("skew202", "2026-05-13T12:00:00+00:00", "second"),
+        commit("skew202b", "2026-05-13T13:00:00+00:00", "second"),
+    ]
+    earlier = [
+        commit("skew201", "2026-05-12T12:00:00+00:00", "first"),
+        commit("skew201b", "2026-05-12T13:00:00+00:00", "first"),
+    ]
+    ingestion = GitIngestion(conn)
+    ingestion.ingest_commits(later)  # page 1 in topo order
+    ingestion.ingest_commits(earlier)  # page 2
+    snapshot_query = """
+        SELECT basis_sha, file_path, churn_score, cochange_entropy, fragility
+        FROM cortex_file_signal_snapshots
+        WHERE basis_sha LIKE 'skew20%%'
+        ORDER BY basis_sha, file_path
+    """
+    incremental = conn.execute(snapshot_query).fetchall()
+
+    GitIngestion(PostgresHarvesterStore(conn)).rebuild_derived_from_truth()
+
+    assert conn.execute(snapshot_query).fetchall() == incremental
