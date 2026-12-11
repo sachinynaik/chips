@@ -15,7 +15,9 @@ import pytest
 from chips.evaluation import forward_verifier
 from chips.process_tree import run_killing_tree
 from chips.verifier.pyrefly_execution import execute_pyrefly_check
-from chips.verifier.test_execution import TestCommand, execute_test_command
+# Aliased: a module-level name starting with "Test" is collected by pytest and warns.
+from chips.verifier.test_execution import TestCommand as VerifierTestCommand
+from chips.verifier.test_execution import execute_test_command
 
 
 def _grandchild_script(work: Path, *, live_seconds: int) -> tuple[str, Path, Path]:
@@ -146,7 +148,7 @@ def test_verifier_test_command_timeout_leaves_no_grandchild_running(tmp_path: Pa
     child, spawned, survived = _grandchild_script(_fresh(tmp_path), live_seconds=5)
 
     observation = execute_test_command(
-        TestCommand(check_id="t", command=(sys.executable, "-c", child), timeout_seconds=3)
+        VerifierTestCommand(check_id="t", command=(sys.executable, "-c", child), timeout_seconds=3)
     )
     time.sleep(6)
 
