@@ -764,3 +764,18 @@ def test_run_once_asks_the_store_which_listed_commits_are_already_in_truth():
         daemon.run_once()
     known = mock_reader.return_value.commits_since.call_args.kwargs["known"]
     assert known == daemon._harvester_store.ingested_shas_among
+
+
+# ── One GitReader per run: its range caches assume one pinned HEAD ───────────
+
+
+def test_each_run_builds_its_own_git_reader():
+    # root-claude (PR #16 re-review): GitReader caches the listed and the pending
+    # commits of a pinned range. A reader kept across runs would serve the pending
+    # list from before the previous run ingested part of it.
+    daemon = _daemon()
+    with patch("chips.harvester.daemon.GitReader") as mock_reader:
+        mock_reader.return_value.commits_since.return_value = []
+        daemon.run_once()
+        daemon.run_once()
+    assert mock_reader.call_count == 2

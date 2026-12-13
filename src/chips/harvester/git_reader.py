@@ -73,6 +73,13 @@ def _require_sha(value: str) -> str:
 
 
 class GitReader:
+    """Reads one repository for one run.
+
+    The listed and pending commits of a pinned range are cached on the reader,
+    and the pending list is not refreshed after a page is ingested. Build a new
+    reader for every run (the daemon does); never keep one across runs.
+    """
+
     def __init__(self, repo_path: str) -> None:
         import git
         self._repo = git.Repo(repo_path)
