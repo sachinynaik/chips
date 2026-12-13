@@ -169,6 +169,19 @@ class GitReader:
             cache[key] = [sha for sha in listed if sha not in done]
         return cache[key]
 
+    def pending_count(
+        self,
+        since_sha: str | None,
+        until_sha: str,
+        known: Callable[[list[str]], Collection[str]],
+    ) -> int:
+        """How many commits of the pinned range were pending when the run listed it.
+
+        The same list ``commits_since`` pages through (asked once per range), so a
+        caller can tell how many are left after the pages it has read.
+        """
+        return len(self._pending(since_sha, until_sha, self.list_range(since_sha, until_sha), known))
+
     def commits_between(
         self,
         *,

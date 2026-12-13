@@ -99,6 +99,15 @@ class HarvesterDaemon:
         self._status_repository = status_repository or HarvesterStatusRepository(conn)
         self._heartbeat_status_repository = heartbeat_status_repository
         self._max_pages_per_run = max_pages_per_run
+        # What the last run_once left: commits still pending after a page-cap stop
+        # (0 otherwise, and after a failure), and commits it newly ingested.
+        self.pending_after_run = 0
+        self.ingested_in_last_run = 0
+
+    @property
+    def more_pending(self) -> bool:
+        """The last run stopped at its page cap with commits still pending."""
+        return self.pending_after_run > 0
 
     def run_once(self, limit: int = 100, *, max_pages: int | None = None) -> int:
         """Process new commits since last run. Returns count of memories written.
@@ -122,6 +131,8 @@ class HarvesterDaemon:
             raise ValueError("commit page limit must be at least one")
         if max_pages is not None:
             _require_page_cap(max_pages)
+        self.pending_after_run = 0
+        self.ingested_in_last_run = 0
         run_id = self._status_repository.mark_started(
             poll_interval_seconds=self._poll_interval
         )
@@ -144,8 +155,17 @@ class HarvesterDaemon:
                 # The reader returns exactly the listed slice or raises (R3), so a
                 # short page is the end of the pinned range.
                 last_page = len(commits) < limit or pages == max_pages
+                remaining = 0
+                if pages == max_pages and len(commits) == limit:
+                    # Counted before the page is processed, so nothing can fail
+                    # after the run was marked succeeded.
+                    pending = reader.pending_count(
+                        since_sha, until_sha, self._harvester_store.ingested_shas_among
+                    )
+                    remaining = max(0, pending - offset - len(commits))
                 written += self._process_commits(commits, run_id, finalize_status=last_page)
                 if last_page:
+                    self.pending_after_run = remaining
                     return written
                 offset += len(commits)
         except Exception as exc:
@@ -208,6 +228,15 @@ class HarvesterDaemon:
                 count = self.run_once(max_pages=self._max_pages_per_run)
                 if count:
                     logger.info("Harvested %d memories", count)
+                # A run stopped by its page cap left commits behind: start the next
+                # run now instead of waiting a poll interval per page cap. Only when
+                # it ingested something, so a run that cannot progress never spins.
+                if self.more_pending and self.ingested_in_last_run > 0:
+                    logger.info(
+                        "Page cap reached with %d commits pending; continuing",
+                        self.pending_after_run,
+                    )
+                    continue
             except Exception:
                 logger.exception("Harvester error — will retry next cycle")
             time.sleep(self._poll_interval)
@@ -233,6 +262,7 @@ class HarvesterDaemon:
         # memory with its truth row, in the same transaction: writing it again
         # would duplicate it, as H6 says for the running sums.
         new_commits = GitIngestion(self._harvester_store).ingest_commits(commits)
+        self.ingested_in_last_run += len(new_commits)
         self._refresh_lease(run_id)
 
         repo = MemoryRepository(self._conn)

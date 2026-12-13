@@ -657,11 +657,13 @@ def test_run_once_stops_after_max_pages_and_marks_the_run_succeeded():
     with patch("chips.harvester.daemon.GitReader") as mock_reader:
         reader = mock_reader.return_value
         reader.commits_since.side_effect = lambda **kw: pages[kw["offset"]]
+        reader.pending_count.return_value = len(backlog)
         with _all_new_ingestion() as ingestion:
             with patch("chips.harvester.daemon.MemoryRepository"):
                 count = daemon.run_once(limit=3, max_pages=2)
 
     assert count == 6
+    assert daemon.pending_after_run == 1
     assert [c.kwargs["offset"] for c in reader.commits_since.call_args_list] == [0, 3]
     ingested = [c.args[0] for c in ingestion.return_value.ingest_commits.call_args_list]
     assert ingested == [backlog[0:3], backlog[3:6]]
@@ -888,3 +890,89 @@ def test_a_lease_lost_between_pages_stops_before_page_two_is_ingested(fresh_dir)
     assert sorted(truth) == sorted(shas[:2])
     status_repo.mark_failed.assert_called_once()
     status_repo.mark_succeeded.assert_not_called()
+
+# ── A capped run says when commits remain, and the polling loop drains them ────
+
+
+def test_a_capped_run_reports_how_many_commits_remain(fresh_dir):
+    _, shas = _dated_repo(fresh_dir, (1, 2, 3, 4, 5))
+    truth: dict[str, str] = {}
+    daemon = HarvesterDaemon(
+        conn=_conn(),
+        embedder=_embedder(),
+        repo_path=str(fresh_dir),
+        harvester_store=_truth_store(truth),
+    )
+    seen = []
+    with patch("chips.harvester.daemon.GitIngestion") as ingestion:
+        ingestion.return_value.ingest_commits.side_effect = _ingest_into(truth)
+        with patch("chips.harvester.daemon.MemoryRepository"):
+            for _ in shas:
+                daemon.run_once(limit=1, max_pages=1)
+                seen.append((daemon.more_pending, daemon.pending_after_run, daemon.ingested_in_last_run))
+
+    assert seen == [(True, 4, 1), (True, 3, 1), (True, 2, 1), (True, 1, 1), (False, 0, 1)]
+
+
+def _scripted_runs(daemon, outcomes):
+    """Replace run_once with runs that end with the given (pending, ingested) counts."""
+    remaining = list(outcomes)
+
+    def run_once(**_kwargs):
+        daemon.pending_after_run, daemon.ingested_in_last_run = remaining.pop(0)
+        return 0
+
+    return patch.object(daemon, "run_once", side_effect=run_once)
+
+
+def test_the_polling_loop_does_not_wait_while_a_capped_run_left_commits():
+    daemon = _daemon()
+    with _scripted_runs(daemon, [(5, 10), (0, 5)]) as run_once:
+        with patch("chips.harvester.daemon.time.sleep", side_effect=KeyboardInterrupt) as sleep:
+            with pytest.raises(KeyboardInterrupt):
+                daemon.run()
+    assert run_once.call_count == 2
+    sleep.assert_called_once()
+
+
+def test_the_polling_loop_waits_when_a_capped_run_made_no_progress():
+    # A run that ingested nothing must not be repeated at once, or the loop spins.
+    daemon = _daemon()
+    with _scripted_runs(daemon, [(5, 0)]) as run_once:
+        with patch("chips.harvester.daemon.time.sleep", side_effect=KeyboardInterrupt):
+            with pytest.raises(KeyboardInterrupt):
+                daemon.run()
+    assert run_once.call_count == 1
+
+
+def test_a_failed_run_reports_nothing_pending():
+    daemon = _daemon()
+    daemon.pending_after_run, daemon.ingested_in_last_run = 5, 3  # left by an earlier run
+    with patch("chips.harvester.daemon.GitReader") as mock_reader:
+        mock_reader.return_value.commits_since.side_effect = RuntimeError("boom")
+        with pytest.raises(RuntimeError):
+            daemon.run_once(max_pages=1)
+    assert (daemon.more_pending, daemon.pending_after_run, daemon.ingested_in_last_run) == (False, 0, 0)
+
+
+def test_the_remaining_count_leaves_out_relisted_commits_already_in_truth(fresh_dir):
+    # R10 history: after the future-dated second commit is ingested, each run
+    # lists again commits already in truth. Only pending ones count as remaining.
+    _, shas = _dated_repo(fresh_dir, (1, 100, 2, 3, 4))
+    truth: dict[str, str] = {}
+    daemon = HarvesterDaemon(
+        conn=_conn(),
+        embedder=_embedder(),
+        repo_path=str(fresh_dir),
+        harvester_store=_truth_store(truth),
+    )
+    remaining = []
+    with patch("chips.harvester.daemon.GitIngestion") as ingestion:
+        ingestion.return_value.ingest_commits.side_effect = _ingest_into(truth)
+        with patch("chips.harvester.daemon.MemoryRepository"):
+            for _ in shas:
+                daemon.run_once(limit=1, max_pages=1)
+                remaining.append(daemon.pending_after_run)
+
+    assert remaining == [4, 3, 2, 1, 0]
+    assert sorted(truth) == sorted(shas)
