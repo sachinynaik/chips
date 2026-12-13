@@ -9,11 +9,14 @@ past its timeout and the grandchild keeps acting on the worktree.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import logging
 import os
 from pathlib import Path
 import subprocess
 import sys
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 _SIGKILL = 9  # signal.SIGKILL; the signal module lacks it on Windows
 _FINAL_READ_SECONDS = 10
@@ -44,6 +47,18 @@ def kill_process_tree(process: subprocess.Popen[Any]) -> None:
             pass
     if process.poll() is None:
         process.kill()
+
+
+def _kill_tree_or_child(process: subprocess.Popen[Any]) -> None:
+    """Kill the tree; if that fails, log it and kill at least the direct child."""
+    try:
+        kill_process_tree(process)
+    except Exception:
+        logger.warning("Process tree kill failed for pid %s", process.pid, exc_info=True)
+        try:
+            process.kill()
+        except Exception:
+            pass
 
 
 def run_killing_tree(
@@ -82,7 +97,9 @@ def run_killing_tree(
     try:
         stdout, stderr = process.communicate(input, timeout=timeout)
     except subprocess.TimeoutExpired as error:
-        kill_process_tree(process)
+        # root-claude F2: a kill that fails (taskkill timing out or missing) must
+        # not escape in place of the command's own TimeoutExpired.
+        _kill_tree_or_child(process)
         try:
             stdout, stderr = process.communicate(timeout=_FINAL_READ_SECONDS)
         except subprocess.TimeoutExpired:
@@ -96,10 +113,7 @@ def run_killing_tree(
         # R7: a kill that fails must not replace the abort the caller has to see,
         # and the killed child is reaped.
         if process.returncode is None:
-            try:
-                kill_process_tree(process)
-            except Exception:
-                pass
+            _kill_tree_or_child(process)
             try:
                 process.wait(timeout=5)
             except Exception:

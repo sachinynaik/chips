@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -220,3 +221,52 @@ def test_an_abort_reaps_the_killed_child(monkeypatch) -> None:
         run_killing_tree(["tool"], capture_output=True, text=True, timeout=5)
 
     assert _AbortingPopen.last is not None and _AbortingPopen.last.waited is True
+
+
+class _TimingOutPopen(_AbortingPopen):
+    """communicate() always times out, as when the pipes stay held."""
+
+    def communicate(self, input=None, timeout=None):
+        raise subprocess.TimeoutExpired(self.args, timeout or 0)
+
+
+@pytest.mark.parametrize(
+    "kill_error",
+    [subprocess.TimeoutExpired(["taskkill.exe"], 10), OSError("taskkill missing")],
+    ids=["taskkill_timeout", "os_error"],
+)
+def test_a_failing_tree_kill_does_not_replace_the_timeout(monkeypatch, caplog, kill_error) -> None:
+    # root-claude F2: a kill that failed on the timeout path escaped in place of the
+    # command's TimeoutExpired (or as taskkill's own, naming the wrong command).
+    monkeypatch.setattr("chips.process_tree.subprocess.Popen", _TimingOutPopen)
+
+    def kill_fails(process):
+        raise kill_error
+
+    monkeypatch.setattr("chips.process_tree.kill_process_tree", kill_fails)
+    monkeypatch.setattr(logging.getLogger("chips.process_tree"), "disabled", False)
+
+    with caplog.at_level(logging.WARNING, logger="chips.process_tree"):
+        with pytest.raises(subprocess.TimeoutExpired) as raised:
+            run_killing_tree(["tool"], capture_output=True, text=True, timeout=5)
+
+    assert raised.value.cmd == ["tool"]
+    assert _TimingOutPopen.last is not None and _TimingOutPopen.last.returncode == -9
+    assert any("tree kill failed" in r.getMessage() for r in caplog.records)
+
+
+def test_a_failing_tree_kill_during_an_abort_is_logged(monkeypatch, caplog) -> None:
+    _AbortingPopen.abort = KeyboardInterrupt()
+    monkeypatch.setattr("chips.process_tree.subprocess.Popen", _AbortingPopen)
+
+    def kill_fails(process):
+        raise OSError("taskkill missing")
+
+    monkeypatch.setattr("chips.process_tree.kill_process_tree", kill_fails)
+    monkeypatch.setattr(logging.getLogger("chips.process_tree"), "disabled", False)
+
+    with caplog.at_level(logging.WARNING, logger="chips.process_tree"):
+        with pytest.raises(KeyboardInterrupt):
+            run_killing_tree(["tool"], capture_output=True, text=True, timeout=5)
+
+    assert any("tree kill failed" in r.getMessage() for r in caplog.records)
