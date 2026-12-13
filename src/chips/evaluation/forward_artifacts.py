@@ -60,7 +60,7 @@ class ForwardPilotPersistence:
     pilot_captured: bool
 
 
-def _execution_payload(execution: AgentExecution) -> dict[str, int | float | bool | None]:
+def _execution_payload(execution: AgentExecution) -> dict[str, int | float | bool | str | None]:
     return {
         "tool_calls": execution.tool_calls,
         "elapsed_seconds": execution.elapsed_seconds,
