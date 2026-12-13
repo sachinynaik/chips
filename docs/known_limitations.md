@@ -410,7 +410,17 @@ tests: the strip list is a denylist, not an allowlist.
 Resolved: test commands, Pyrefly checks and the forward verifier's default runner now go through
 `run_killing_tree`, which starts the command in its own process group (POSIX) and kills the whole
 tree on timeout or abort (`taskkill /T` on Windows), so a grandchild no longer outlives the timeout.
-The enrichment analyzers use the same kill.
+The enrichment analyzers (architecture, clones, graphify, pyrefly, security, semble, semgrep) use the
+same kill. A kill that fails is logged, the direct child is killed instead, and the caller still sees
+the command's own `TimeoutExpired` or abort.
+Not yet converted: the forward-evaluation runners still default to `subprocess.run`, so their
+timeouts kill one process: `forward_baseline_compiler.py` (15 min), `forward_baseline_harvester.py`
+(2 h) and `forward_mutations.py` (the evaluator command per mutant).
+Windows gap: `taskkill /T` walks the tree from the live child, so when the child has already exited,
+its grandchildren are orphaned and not killed (the `poll()` check skips the kill entirely). POSIX
+kills the group even after the leader exits. A grandchild still being created while `taskkill`
+walks the tree can also escape: `test_timeout_leaves_no_grandchild_running` failed once this way
+in a full Windows run under load (2026-12-14) and passed four reruns. L23 tracks the Job Object fix.
 **When it becomes a defect:** When a verifier runs tests from code CHIPS does not trust (an agent's
 patch in a held-out run) with real credentials in the evaluator's environment.
 **Follow-up:** Build the child environment from an allowlist, validated by one real forward-pilot
