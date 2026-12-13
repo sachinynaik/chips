@@ -976,3 +976,58 @@ def test_the_remaining_count_leaves_out_relisted_commits_already_in_truth(fresh_
 
     assert remaining == [4, 3, 2, 1, 0]
     assert sorted(truth) == sorted(shas)
+
+
+# ── Q18: a cursor commit pruned from the repository does not wedge polling ─────
+
+
+def test_a_cursor_pruned_from_the_repository_falls_back_to_the_whole_history(fresh_dir, caplog):
+    # The cursor is the date-latest ingested commit. A future-dated commit on a
+    # branch that was reset away and garbage-collected no longer exists, so
+    # `cursor..HEAD` failed on every poll (git exit 128) and ingestion stopped for
+    # good. The run now lists from the root; commits already in truth are dropped
+    # (R10), so only the new ones are ingested.
+    import logging
+
+    repo, shas = _dated_repo(fresh_dir, (1, 2))
+    (fresh_dir / "x.txt").write_text("x\n")
+    repo.index.add(["x.txt"])
+    stamp = f"{1_767_268_800 + 100 * 86_400} +0000"
+    pruned = repo.index.commit("x", author_date=stamp, commit_date=stamp).hexsha
+    truth: dict[str, str] = {}
+    ingest = _ingest_into(truth)
+    daemon = HarvesterDaemon(
+        conn=_conn(),
+        embedder=_embedder(),
+        repo_path=str(fresh_dir),
+        harvester_store=_truth_store(truth),
+    )
+    calls: list[list[str]] = []
+
+    def recording(commits):
+        calls.append([commit.sha for commit in commits])
+        return ingest(commits)
+
+    with patch("chips.harvester.daemon.GitIngestion") as ingestion:
+        ingestion.return_value.ingest_commits.side_effect = recording
+        with patch("chips.harvester.daemon.MemoryRepository"):
+            daemon.run_once(limit=10)
+            assert daemon._last_ingested_sha() == pruned
+
+            repo.git.reset("--hard", shas[1])
+            (fresh_dir / "c.txt").write_text("c\n")
+            repo.index.add(["c.txt"])
+            stamp = f"{1_767_268_800 + 3 * 86_400} +0000"
+            new = repo.index.commit("c", author_date=stamp, commit_date=stamp).hexsha
+            repo.git.reflog("expire", "--expire=now", "--all")
+            repo.git.gc("--prune=now")
+
+            with caplog.at_level(logging.WARNING, logger="chips.harvester.daemon"):
+                daemon.run_once(limit=10)
+                assert daemon.ingested_in_last_run == 1
+                daemon.run_once(limit=10)  # the next poll also succeeds, with nothing new
+                assert daemon.ingested_in_last_run == 0
+
+    assert new in truth
+    assert calls[1:] == [[new]]  # only the new commit; history already in truth is dropped
+    assert any(pruned in record.getMessage() for record in caplog.records)

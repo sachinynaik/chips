@@ -139,6 +139,15 @@ class HarvesterDaemon:
         try:
             since_sha = self._last_ingested_sha()
             reader = GitReader(self._repo_path)
+            if since_sha is not None and not reader.has_commit(since_sha):
+                # Q18: the cursor commit was pruned (a reset branch, then gc), so
+                # `cursor..HEAD` would fail on every poll. List from the root:
+                # commits already in truth are dropped below (R10).
+                logger.warning(
+                    "Harvester cursor %s is not in the repository; listing the whole history",
+                    since_sha,
+                )
+                since_sha = None
             until_sha = reader.head_sha()
             written = 0
             offset = 0

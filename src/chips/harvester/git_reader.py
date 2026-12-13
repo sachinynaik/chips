@@ -88,6 +88,16 @@ class GitReader:
         """The commit HEAD points at now; a run pins its range to it."""
         return self._repo.git.rev_parse("--verify", "HEAD^{commit}").strip()
 
+    def has_commit(self, sha: str) -> bool:
+        """Whether ``sha`` names a commit in this repository's object database."""
+        import git
+
+        try:
+            self._repo.git.cat_file("-e", f"{_require_sha(sha)}^{{commit}}")
+        except git.GitCommandError:
+            return False
+        return True
+
     def list_range(self, since_sha: str | None, until_sha: str) -> list[str]:
         """Every commit in ``since_sha..until_sha``, oldest first, parents before children.
 
