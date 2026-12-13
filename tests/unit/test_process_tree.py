@@ -105,24 +105,38 @@ def test_timeout_raises_timeout_expired_with_partial_output() -> None:
     assert "partial" in (text or "")
 
 
+# Timing (root-claude F3, PR #17): the grandchild must be running well before the
+# kill, its marker must fall well after the kill, and the check well after that,
+# so machine load (an act gate, a DB run) cannot fail these tests on timing alone.
+_TIMEOUT_SECONDS = 8
+_GRANDCHILD_LIVE_SECONDS = 12
+_SETTLE_SECONDS = 14
+
+
 def test_timeout_leaves_no_grandchild_running(tmp_path: Path) -> None:
     # subprocess.run kills only the direct child: the grandchild kept running and
     # held the output pipes, so the call blocked well past its timeout.
-    child, spawned, survived = _grandchild_script(_fresh(tmp_path), live_seconds=5)
+    child, spawned, survived = _grandchild_script(
+        _fresh(tmp_path), live_seconds=_GRANDCHILD_LIVE_SECONDS
+    )
 
     started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
-        run_killing_tree([sys.executable, "-c", child], capture_output=True, text=True, timeout=3)
+        run_killing_tree(
+            [sys.executable, "-c", child], capture_output=True, text=True, timeout=_TIMEOUT_SECONDS
+        )
     elapsed = time.monotonic() - started
-    time.sleep(6)
+    time.sleep(_SETTLE_SECONDS)
 
     assert spawned.exists(), "the grandchild never started, so nothing was tested"
-    assert elapsed < 8, "the final read waited on pipes a surviving grandchild held"
+    assert elapsed < _TIMEOUT_SECONDS + 6, "the final read waited on pipes a surviving grandchild held"
     assert not survived.exists(), "the grandchild outlived the timeout kill"
 
 
 def test_an_abort_leaves_no_grandchild_running(tmp_path: Path, monkeypatch) -> None:
-    child, spawned, survived = _grandchild_script(_fresh(tmp_path), live_seconds=4)
+    child, spawned, survived = _grandchild_script(
+        _fresh(tmp_path), live_seconds=_GRANDCHILD_LIVE_SECONDS
+    )
     real_communicate = subprocess.Popen.communicate
 
     def abort_once_the_grandchild_runs(self, input=None, timeout=None):
@@ -138,7 +152,7 @@ def test_an_abort_leaves_no_grandchild_running(tmp_path: Path, monkeypatch) -> N
     with pytest.raises(KeyboardInterrupt):
         run_killing_tree([sys.executable, "-c", child], capture_output=True, text=True, timeout=60)
     monkeypatch.undo()
-    time.sleep(6)
+    time.sleep(_SETTLE_SECONDS)
 
     assert spawned.exists(), "the grandchild never started, so nothing was tested"
     assert not survived.exists(), "the grandchild outlived the abort"
@@ -146,12 +160,18 @@ def test_an_abort_leaves_no_grandchild_running(tmp_path: Path, monkeypatch) -> N
 
 def test_verifier_test_command_timeout_leaves_no_grandchild_running(tmp_path: Path) -> None:
     # L18: execute_test_command defaulted to subprocess.run.
-    child, spawned, survived = _grandchild_script(_fresh(tmp_path), live_seconds=5)
+    child, spawned, survived = _grandchild_script(
+        _fresh(tmp_path), live_seconds=_GRANDCHILD_LIVE_SECONDS
+    )
 
     observation = execute_test_command(
-        VerifierTestCommand(check_id="t", command=(sys.executable, "-c", child), timeout_seconds=3)
+        VerifierTestCommand(
+            check_id="t",
+            command=(sys.executable, "-c", child),
+            timeout_seconds=_TIMEOUT_SECONDS,
+        )
     )
-    time.sleep(6)
+    time.sleep(_SETTLE_SECONDS)
 
     assert spawned.exists(), "the grandchild never started, so nothing was tested"
     assert observation.payload["timed_out"] is True
