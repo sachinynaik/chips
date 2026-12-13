@@ -430,16 +430,25 @@ its own migration.
 
 ## L20 — Migration nits from the September range
 
-**Location:** `migrations/versions/017_add_harvester_status.py`, `035_add_raw_git_repository_scope.py`,
-`025_add_verification_lifecycle_events.py`, `026_add_constraint_supersession_audit.py`
-**Status:** ACCEPTED 2026-12-02 (review finding H10).
-**Behavior:** 017's docstring says `Revises: 016_add_brief_hypotheses` while `down_revision` is
-`"016"` (the code is right; the docstring is stale). 035 builds its index on `cortex_git_commits`
-without `CONCURRENTLY`, so it locks writes to the table while it builds. The append-only triggers in
-025 and 026 fire on `UPDATE OR DELETE` but not on `TRUNCATE`, so a `TRUNCATE` bypasses them.
+**Location:** `migrations/versions/035_add_raw_git_repository_scope.py`; the append-only triggers in
+`025_add_verification_lifecycle_events.py`, `026_add_constraint_supersession_audit.py`,
+`028_add_learning_replay_events.py`, `029_add_verification_artifacts.py`,
+`037_add_evaluator_brief_snapshots.py`
+**Status:** ACCEPTED 2026-12-02 (review finding H10). 017's stale `Revises:` docstring line is fixed
+(2026-12-13). Owner ruling 2026-12-13: no TRUNCATE trigger (see below).
+**Behavior:** 035 builds its index on `cortex_git_commits` without `CONCURRENTLY`, so it locks writes
+to the table while it builds; an applied migration is not edited, so this stays. Five tables are
+append-only by trigger (`cortex_verification_lifecycle_events`, `cortex_constraint_supersessions`,
+`cortex_learning_replay_events`, `cortex_verification_artifacts`, `cortex_evaluator_brief_snapshots`):
+each trigger fires `BEFORE UPDATE OR DELETE`, and a `TRUNCATE` skips row triggers, so it empties them.
+A `BEFORE TRUNCATE` trigger is deliberately not added: the test harness (`tests/conftest.py`,
+`_clear_cortex_test_data`) truncates every `cortex_*` table between tests, and a session setting that let it through would be
+open to anyone with `TRUNCATE` rights as well.
 **When it becomes a defect:** 035 — applying it to a large, live `cortex_git_commits` while the harvester
-writes. The triggers — when the append-only tables are relied on as audit evidence against an operator
-with `TRUNCATE` rights. The docstring never affects behavior.
+writes. The triggers — when these tables are relied on as audit evidence against an operator with
+`TRUNCATE` rights.
+**Follow-up:** the defence is database privileges, not a trigger: the production application role
+gets no `TRUNCATE` on the five tables (`REVOKE TRUNCATE ... FROM <app role>`). The test role keeps it.
 
 ## L21 — Incremental snapshots can differ from a rebuild when commits arrive out of date order
 
