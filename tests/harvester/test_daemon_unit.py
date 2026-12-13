@@ -779,3 +779,112 @@ def test_each_run_builds_its_own_git_reader():
         daemon.run_once()
         daemon.run_once()
     assert mock_reader.call_count == 2
+
+# ── Paging failure paths (root-claude L3, PR #16 re-review) ─────────────────────
+
+
+@pytest.fixture()
+def fresh_dir():
+    # The project tmp_path (tests/conftest.py) is reused across runs and never
+    # emptied; a repository built in it would grow commits from earlier runs.
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    path = Path(tempfile.mkdtemp(prefix="chips_daemon_paging_"))
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _dated_repo(path, days):
+    """A real repository with one commit per entry of ``days``; returns the shas, oldest first."""
+    import git
+
+    repo = git.Repo.init(path)
+    with repo.config_writer() as cw:
+        cw.set_value("user", "name", "Tester")
+        cw.set_value("user", "email", "tester@example.invalid")
+    shas = []
+    for index, day in enumerate(days):
+        (path / f"f{index}.txt").write_text(f"{index}\n")
+        repo.index.add([f"f{index}.txt"])
+        stamp = f"{1_767_268_800 + day * 86_400} +0000"
+        shas.append(repo.index.commit(f"fix {index}", author_date=stamp, commit_date=stamp).hexsha)
+    return repo, shas
+
+
+def _ingest_into(truth: dict[str, str]):
+    def ingest(commits):
+        new = [commit for commit in commits if commit.sha not in truth]
+        truth.update({commit.sha: commit.committed_at for commit in new})
+        return new
+
+    return ingest
+
+
+def test_a_failure_on_page_two_keeps_page_one_and_the_next_run_resumes_after_it(fresh_dir):
+    _, shas = _dated_repo(fresh_dir, (1, 2, 3, 4))
+    truth: dict[str, str] = {}
+    status_repo = MagicMock()
+    conn = _conn()
+    daemon = HarvesterDaemon(
+        conn=conn,
+        embedder=_embedder(),
+        repo_path=str(fresh_dir),
+        harvester_store=_truth_store(truth),
+        status_repository=status_repo,
+    )
+    ingest = _ingest_into(truth)
+    calls: list[list[str]] = []
+
+    def failing_on_page_two(commits):
+        calls.append([commit.sha for commit in commits])
+        if len(calls) == 2:
+            raise RuntimeError("page two failed")
+        return ingest(commits)
+
+    with patch("chips.harvester.daemon.GitIngestion") as ingestion:
+        ingestion.return_value.ingest_commits.side_effect = failing_on_page_two
+        with patch("chips.harvester.daemon.MemoryRepository"):
+            with pytest.raises(RuntimeError, match="page two failed"):
+                daemon.run_once(limit=2)
+            # Page one was committed in its own transaction before page two began.
+            assert conn.commit.call_count == 1
+            assert sorted(truth) == sorted(shas[:2])
+            status_repo.mark_failed.assert_called_once()
+            status_repo.mark_succeeded.assert_not_called()
+
+            daemon.run_once(limit=2)
+
+    assert calls[2] == shas[2:4]
+    assert sorted(truth) == sorted(shas)
+
+
+def test_a_lease_lost_between_pages_stops_before_page_two_is_ingested(fresh_dir):
+    _, shas = _dated_repo(fresh_dir, (1, 2, 3, 4))
+    truth: dict[str, str] = {}
+    status_repo = MagicMock()
+    heartbeat_repo = MagicMock()
+    conn = _conn()
+    lease = {"held": True}
+    conn.commit.side_effect = lambda: lease.update(held=False)  # the lease expires once page one commits
+    heartbeat_repo.heartbeat.side_effect = lambda run_id: lease["held"]
+    daemon = HarvesterDaemon(
+        conn=conn,
+        embedder=_embedder(),
+        repo_path=str(fresh_dir),
+        harvester_store=_truth_store(truth),
+        status_repository=status_repo,
+        heartbeat_status_repository=heartbeat_repo,
+    )
+
+    with patch("chips.harvester.daemon.GitIngestion") as ingestion:
+        ingestion.return_value.ingest_commits.side_effect = _ingest_into(truth)
+        with patch("chips.harvester.daemon.MemoryRepository"):
+            with pytest.raises(RuntimeError, match="harvester lease was lost"):
+                daemon.run_once(limit=2)
+
+    assert ingestion.return_value.ingest_commits.call_count == 1
+    assert sorted(truth) == sorted(shas[:2])
+    status_repo.mark_failed.assert_called_once()
+    status_repo.mark_succeeded.assert_not_called()
