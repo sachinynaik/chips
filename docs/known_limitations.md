@@ -20,14 +20,26 @@ and a `@require_tenant` decorator for public entrypoints.
 
 ---
 
-## L2 — Tenant predicate logic is duplicated across four retrieval functions
+## L2 — Tenant predicates are hand-written in many queries, with two meanings of `None`
 
-**Location:** `retrieve_memories`, `retrieve_file_signals`, `retrieve_diffs`,
-`retrieve_cochanges` in `src/chips/compiler/retrieval.py`
-**Behavior:** Each function hand-rolls the same three-line conditions/params pattern.
-**When it becomes a defect:** The first edit that changes one function but not the others.
-One missed `tenant_id` clause reopens the L1 exposure silently.
-**Follow-up:** Extract a `_tenant_clause(tenant_id) -> tuple[str, list]` helper. v2 refactor.
+**Location:** (re-audited 2026-12-13 on c67ce59; the original location, the four functions in
+`src/chips/compiler/retrieval.py`, is stale: they now delegate to `harvester/storage.py`, which uses the
+helper.) The helper the original follow-up proposed exists: `src/chips/tenant.py` (`build_tenant_scope`,
+`apply_tenant_clause`). Hand-written clauses remain in the compiler, memory, verifier, harvester and MCP
+tool repositories; the full site list is in the design note
+`Z:\claude\chips\plans\2026-12-13-tenant-predicate-helper.md`.
+**Behavior:** Two meanings of `tenant_id=None` are in use. *Any* (L1): `None` adds no tenant filter.
+*Exact*: `None` matches only untenanted rows (`tenant_id IS NULL`, or `IS NOT DISTINCT FROM`), as in
+`brief_snapshot_repository.py`, `learning_replay_repository.py` and `mcp/tools/briefs.py`
+(`_tenant_clause`). In a dozen queries (for example `brief_evidence_bundle_repository.py:22-25`,
+`verifier/verifier.py:57-60`) `build_tenant_scope` supplies the parameters while the SQL clause is
+written again by hand beside it, so the two must be kept in step by hand.
+**When it becomes a defect:** The first edit that copies the wrong meaning (*Any* where *Exact* was
+meant widens tenant access, reopening L1 for that query), or changes the hand-written clause and not
+the parameters beside it.
+**Follow-up:** two helpers returning SQL and parameters together (`tenant_any`, `tenant_exact`), used
+first where the clause is duplicated beside `build_tenant_scope`; design note above, for review before
+code.
 
 ---
 
