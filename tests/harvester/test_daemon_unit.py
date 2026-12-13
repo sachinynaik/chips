@@ -786,6 +786,16 @@ def test_each_run_builds_its_own_git_reader():
 
 
 @pytest.fixture()
+def daemon_logger_enabled(monkeypatch):
+    # migrations/env.py calls logging.config.fileConfig(), which disables every logger
+    # that already exists; once a DB test has run the migrations, the daemon's
+    # warnings are dropped. Re-enable it for the test that asserts on them.
+    import logging
+
+    monkeypatch.setattr(logging.getLogger("chips.harvester.daemon"), "disabled", False)
+
+
+@pytest.fixture()
 def fresh_dir():
     # The project tmp_path (tests/conftest.py) is reused across runs and never
     # emptied; a repository built in it would grow commits from earlier runs.
@@ -935,7 +945,7 @@ def test_the_polling_loop_does_not_wait_while_a_capped_run_left_commits():
     sleep.assert_called_once()
 
 
-def test_the_polling_loop_waits_when_a_capped_run_made_no_progress(caplog):
+def test_the_polling_loop_waits_when_a_capped_run_made_no_progress(caplog, daemon_logger_enabled):
     # A run that ingested nothing must not be repeated at once, or the loop spins,
     # and the unexpected state is logged rather than silent.
     import logging
@@ -986,7 +996,9 @@ def test_the_remaining_count_leaves_out_relisted_commits_already_in_truth(fresh_
 # ── Q18: a cursor commit pruned from the repository does not wedge polling ─────
 
 
-def test_a_cursor_pruned_from_the_repository_falls_back_to_the_whole_history(fresh_dir, caplog):
+def test_a_cursor_pruned_from_the_repository_falls_back_to_the_whole_history(
+    fresh_dir, caplog, daemon_logger_enabled
+):
     # The cursor is the date-latest ingested commit. A future-dated commit on a
     # branch that was reset away and garbage-collected no longer exists, so
     # `cursor..HEAD` failed on every poll (git exit 128) and ingestion stopped for
