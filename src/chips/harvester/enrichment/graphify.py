@@ -1,7 +1,7 @@
 from __future__ import annotations
-import subprocess
 
 from chips.harvester.enrichment.models import AnalyzerStatus
+from chips.process_tree import run_killing_tree
 
 
 class GraphifyEnricher:
@@ -18,7 +18,7 @@ class GraphifyEnricher:
         if not scope or scope == "general":
             return None
         try:
-            result = subprocess.run(
+            result = run_killing_tree(
                 ["graphify", "query", scope],
                 capture_output=True,
                 text=True,
