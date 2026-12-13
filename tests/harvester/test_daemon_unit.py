@@ -935,14 +935,19 @@ def test_the_polling_loop_does_not_wait_while_a_capped_run_left_commits():
     sleep.assert_called_once()
 
 
-def test_the_polling_loop_waits_when_a_capped_run_made_no_progress():
-    # A run that ingested nothing must not be repeated at once, or the loop spins.
+def test_the_polling_loop_waits_when_a_capped_run_made_no_progress(caplog):
+    # A run that ingested nothing must not be repeated at once, or the loop spins,
+    # and the unexpected state is logged rather than silent.
+    import logging
+
     daemon = _daemon()
     with _scripted_runs(daemon, [(5, 0)]) as run_once:
         with patch("chips.harvester.daemon.time.sleep", side_effect=KeyboardInterrupt):
-            with pytest.raises(KeyboardInterrupt):
-                daemon.run()
+            with caplog.at_level(logging.WARNING, logger="chips.harvester.daemon"):
+                with pytest.raises(KeyboardInterrupt):
+                    daemon.run()
     assert run_once.call_count == 1
+    assert any("none ingested" in record.getMessage() for record in caplog.records)
 
 
 def test_a_failed_run_reports_nothing_pending():

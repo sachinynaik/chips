@@ -100,7 +100,8 @@ class HarvesterDaemon:
         self._heartbeat_status_repository = heartbeat_status_repository
         self._max_pages_per_run = max_pages_per_run
         # What the last run_once left: commits still pending after a page-cap stop
-        # (0 otherwise, and after a failure), and commits it newly ingested.
+        # (0 otherwise, and after a failure), and commits it newly ingested
+        # (replay_range adds to the latter too; run_once resets both at its start).
         self.pending_after_run = 0
         self.ingested_in_last_run = 0
 
@@ -246,6 +247,13 @@ class HarvesterDaemon:
                         self.pending_after_run,
                     )
                     continue
+                if self.more_pending:
+                    # Not expected: a capped page of pending commits is ingested.
+                    logger.warning(
+                        "Page cap reached with %d commits pending but none ingested; "
+                        "waiting a poll interval",
+                        self.pending_after_run,
+                    )
             except Exception:
                 logger.exception("Harvester error — will retry next cycle")
             time.sleep(self._poll_interval)

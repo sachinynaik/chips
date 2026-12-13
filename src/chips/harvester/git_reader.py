@@ -89,7 +89,11 @@ class GitReader:
         return self._repo.git.rev_parse("--verify", "HEAD^{commit}").strip()
 
     def has_commit(self, sha: str) -> bool:
-        """Whether ``sha`` names a commit in this repository's object database."""
+        """Whether ``sha`` names a commit in this repository's object database.
+
+        Any git failure counts as missing, a transient one included: the caller then
+        lists the whole history once, which costs time but never skips a commit.
+        """
         import git
 
         try:
