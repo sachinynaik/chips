@@ -9,6 +9,7 @@ import json
 import subprocess
 from typing import Any, Protocol
 
+from chips.process_tree import run_killing_tree
 from chips.verifier.adapters import check_test_execution
 from chips.verifier.observed_payload import freeze_json_payload
 
@@ -81,7 +82,7 @@ class VerificationArtifactWriter(Protocol):
 def execute_test_command(
     command: TestCommand,
     *,
-    runner: CommandRunner = subprocess.run,
+    runner: CommandRunner = run_killing_tree,
 ) -> TestExecutionObservation:
     """Execute one argument-vector command and retain its complete observed output."""
     try:

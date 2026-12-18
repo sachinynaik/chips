@@ -10,6 +10,8 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
+from chips.process_tree import run_killing_tree
+
 
 @dataclass(frozen=True, slots=True)
 class TargetedMutation:
@@ -132,7 +134,7 @@ def run_targeted_mutations(
     *,
     evaluator_command: Sequence[str],
     mutations: Sequence[TargetedMutation],
-    run_process: MutationProcessRunner = subprocess.run,
+    run_process: MutationProcessRunner = run_killing_tree,
 ) -> tuple[MutationResult, ...]:
     """Run an unmutated control, then each mutation, each in a private copy."""
     if not evaluator_command or any(not value for value in evaluator_command):

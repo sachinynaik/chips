@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -14,6 +13,7 @@ from typing import Any
 from chips.compiler.file_selection import is_admissible_repository_path
 from chips.compiler.verification import VerificationResult
 from chips.evaluation.forward import ForwardVerificationEvidence
+from chips.process_tree import run_killing_tree
 from chips.verifier.execution import VerificationArtifactWriter
 from chips.verifier.orchestrator import VerificationExecutionPlan, execute_verification_plan
 from chips.verifier.pyrefly_execution import PyreflyCommand
@@ -95,7 +95,7 @@ def execute_forward_verification(
     changed_paths: Sequence[str],
     artifact_writer: VerificationArtifactWriter,
     environment: Mapping[str, str] | None = None,
-    run_process: Callable[..., Any] = subprocess.run,
+    run_process: Callable[..., Any] = run_killing_tree,
     execute_plan: Callable[..., VerificationResult] = execute_verification_plan,
 ) -> ForwardVerificationEvidence:
     """Execute only predeclared checks and preserve their lossless artifacts.
@@ -188,7 +188,7 @@ def execute_forward_baseline_preflight(
     worktree: Path,
     artifact_writer: VerificationArtifactWriter,
     environment: Mapping[str, str] | None = None,
-    run_process: Callable[..., Any] = subprocess.run,
+    run_process: Callable[..., Any] = run_killing_tree,
     execute_plan: Callable[..., VerificationResult] = execute_verification_plan,
 ) -> VerificationResult:
     """Prove the frozen baseline is viable before dispatching either agent arm.

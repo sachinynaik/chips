@@ -41,7 +41,7 @@ def test_supported_backends_listed_in_error():
 
 def test_analyze_delegates_to_pyrefly():
     tc = _tc(backend="pyrefly")
-    with patch("subprocess.run") as mock_run:
+    with patch("chips.harvester.enrichment.pyrefly.run_killing_tree") as mock_run:
         mock_run.side_effect = _mock_subprocess()
         result = tc.analyze(["src/auth/token.py"])
     assert result["backend"] == "pyrefly"
@@ -53,7 +53,7 @@ def test_analyze_returns_errors_from_backend():
          "range": {"start": {"line": 5}}}
     ]
     tc = _tc(backend="pyrefly")
-    with patch("subprocess.run") as mock_run:
+    with patch("chips.harvester.enrichment.pyrefly.run_killing_tree") as mock_run:
         mock_run.side_effect = _mock_subprocess(errors=errors)
         result = tc.analyze(["src/a.py"])
     assert len(result["errors"]) == 1
@@ -63,7 +63,7 @@ def test_analyze_returns_errors_from_backend():
 def test_analyze_returns_coverage_from_backend():
     coverage = {"src/auth/token.py": {"annotation_completeness": 0.6, "type_completeness": 0.7}}
     tc = _tc(backend="pyrefly")
-    with patch("subprocess.run") as mock_run:
+    with patch("chips.harvester.enrichment.pyrefly.run_killing_tree") as mock_run:
         mock_run.side_effect = _mock_subprocess(coverage_files=coverage)
         result = tc.analyze(["src/auth/token.py"])
     assert "src/auth/token.py" in result["coverage"]
@@ -81,7 +81,7 @@ def test_config_path_forwarded_to_backend():
     tc = TypeCheckerAnalyzer(
         backend="pyrefly", repo_path="/fake/repo", config_path="/fake/pyrefly.toml"
     )
-    with patch("subprocess.run") as mock_run:
+    with patch("chips.harvester.enrichment.pyrefly.run_killing_tree") as mock_run:
         mock_run.side_effect = _mock_subprocess()
         tc.analyze(["src/auth/token.py"])
     check_cmd = mock_run.call_args_list[0][0][0]
@@ -92,7 +92,7 @@ def test_config_path_forwarded_to_backend():
 
 def test_analyze_returns_empty_when_backend_not_installed():
     tc = _tc(backend="pyrefly")
-    with patch("subprocess.run", side_effect=FileNotFoundError):
+    with patch("chips.harvester.enrichment.pyrefly.run_killing_tree", side_effect=FileNotFoundError):
         result = tc.analyze(["src/auth/token.py"])
     assert result["errors"] == []
     assert result["coverage"] == {}
@@ -102,7 +102,7 @@ def test_analyze_returns_empty_when_backend_not_installed():
 
 def test_status_passed_through_from_backend_ok():
     tc = _tc(backend="pyrefly")
-    with patch("subprocess.run") as mock_run:
+    with patch("chips.harvester.enrichment.pyrefly.run_killing_tree") as mock_run:
         mock_run.side_effect = _mock_subprocess()
         result = tc.analyze(["src/auth/token.py"])
     assert result["status"] == "ok"
@@ -110,6 +110,6 @@ def test_status_passed_through_from_backend_ok():
 
 def test_status_passed_through_from_backend_not_installed():
     tc = _tc(backend="pyrefly")
-    with patch("subprocess.run", side_effect=FileNotFoundError):
+    with patch("chips.harvester.enrichment.pyrefly.run_killing_tree", side_effect=FileNotFoundError):
         result = tc.analyze(["src/auth/token.py"])
     assert result["status"] == "not_installed"

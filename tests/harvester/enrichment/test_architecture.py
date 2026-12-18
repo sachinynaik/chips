@@ -64,7 +64,7 @@ def test_returns_empty_when_no_importlinter_file_empty_paths(tmp_path: Path) -> 
 
 def test_returns_empty_when_lint_imports_not_installed(tmp_path: Path) -> None:
     _make_importlinter(tmp_path)
-    with patch("subprocess.run", side_effect=FileNotFoundError):
+    with patch("chips.harvester.enrichment.architecture.run_killing_tree", side_effect=FileNotFoundError):
         result = ImportLinterAnalyzer(str(tmp_path)).analyze(["src/foo.py"])
     assert result == []
 
@@ -75,14 +75,14 @@ def test_returns_empty_when_lint_imports_not_installed(tmp_path: Path) -> None:
 
 def test_returns_empty_on_exit_code_zero(tmp_path: Path) -> None:
     _make_importlinter(tmp_path)
-    with patch("subprocess.run", return_value=_ok_result()):
+    with patch("chips.harvester.enrichment.architecture.run_killing_tree", return_value=_ok_result()):
         result = ImportLinterAnalyzer(str(tmp_path)).analyze(["src/foo.py"])
     assert result == []
 
 
 def test_returns_empty_on_exit_code_zero_with_empty_paths(tmp_path: Path) -> None:
     _make_importlinter(tmp_path)
-    with patch("subprocess.run", return_value=_ok_result()):
+    with patch("chips.harvester.enrichment.architecture.run_killing_tree", return_value=_ok_result()):
         result = ImportLinterAnalyzer(str(tmp_path)).analyze([])
     assert result == []
 
@@ -99,7 +99,7 @@ VIOLATION_OUTPUT = (
 
 def test_returns_list_on_violations(tmp_path: Path) -> None:
     _make_importlinter(tmp_path)
-    with patch("subprocess.run", return_value=_violation_result(VIOLATION_OUTPUT)):
+    with patch("chips.harvester.enrichment.architecture.run_killing_tree", return_value=_violation_result(VIOLATION_OUTPUT)):
         result = ImportLinterAnalyzer(str(tmp_path)).analyze(["src/foo.py"])
     assert isinstance(result, list)
     assert len(result) >= 1
@@ -107,7 +107,7 @@ def test_returns_list_on_violations(tmp_path: Path) -> None:
 
 def test_violation_dict_has_required_keys(tmp_path: Path) -> None:
     _make_importlinter(tmp_path)
-    with patch("subprocess.run", return_value=_violation_result(VIOLATION_OUTPUT)):
+    with patch("chips.harvester.enrichment.architecture.run_killing_tree", return_value=_violation_result(VIOLATION_OUTPUT)):
         result = ImportLinterAnalyzer(str(tmp_path)).analyze(["src/foo.py"])
     assert len(result) >= 1
     v = result[0]
@@ -117,14 +117,14 @@ def test_violation_dict_has_required_keys(tmp_path: Path) -> None:
 
 def test_violation_contract_is_non_empty(tmp_path: Path) -> None:
     _make_importlinter(tmp_path)
-    with patch("subprocess.run", return_value=_violation_result(VIOLATION_OUTPUT)):
+    with patch("chips.harvester.enrichment.architecture.run_killing_tree", return_value=_violation_result(VIOLATION_OUTPUT)):
         result = ImportLinterAnalyzer(str(tmp_path)).analyze(["src/foo.py"])
     assert result[0]["contract"] != ""
 
 
 def test_violation_message_is_non_empty(tmp_path: Path) -> None:
     _make_importlinter(tmp_path)
-    with patch("subprocess.run", return_value=_violation_result(VIOLATION_OUTPUT)):
+    with patch("chips.harvester.enrichment.architecture.run_killing_tree", return_value=_violation_result(VIOLATION_OUTPUT)):
         result = ImportLinterAnalyzer(str(tmp_path)).analyze(["src/foo.py"])
     assert result[0]["message"] != ""
 
@@ -144,7 +144,7 @@ MULTI_VIOLATION_OUTPUT = (
 
 def test_multiple_contracts_each_has_correct_contract_name(tmp_path: Path) -> None:
     _make_importlinter(tmp_path)
-    with patch("subprocess.run", return_value=_violation_result(MULTI_VIOLATION_OUTPUT)):
+    with patch("chips.harvester.enrichment.architecture.run_killing_tree", return_value=_violation_result(MULTI_VIOLATION_OUTPUT)):
         result = ImportLinterAnalyzer(str(tmp_path)).analyze(["src/foo.py"])
     contracts = {r["contract"] for r in result}
     assert "Layers contract" in contracts
@@ -157,7 +157,7 @@ def test_multiple_contracts_each_has_correct_contract_name(tmp_path: Path) -> No
 
 def test_returns_empty_on_timeout(tmp_path: Path) -> None:
     _make_importlinter(tmp_path)
-    with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="lint-imports", timeout=60)):
+    with patch("chips.harvester.enrichment.architecture.run_killing_tree", side_effect=subprocess.TimeoutExpired(cmd="lint-imports", timeout=60)):
         result = ImportLinterAnalyzer(str(tmp_path)).analyze(["src/foo.py"])
     assert result == []
 
@@ -165,7 +165,7 @@ def test_returns_empty_on_timeout(tmp_path: Path) -> None:
 def test_returns_empty_on_nonzero_exit_with_empty_output(tmp_path: Path) -> None:
     _make_importlinter(tmp_path)
     empty_violation = _violation_result("")
-    with patch("subprocess.run", return_value=empty_violation):
+    with patch("chips.harvester.enrichment.architecture.run_killing_tree", return_value=empty_violation):
         result = ImportLinterAnalyzer(str(tmp_path)).analyze(["src/foo.py"])
     assert result == []
 
@@ -173,7 +173,7 @@ def test_returns_empty_on_nonzero_exit_with_empty_output(tmp_path: Path) -> None
 def test_file_paths_param_accepted(tmp_path: Path) -> None:
     """file_paths is accepted even when v1 doesn't filter by file."""
     _make_importlinter(tmp_path)
-    with patch("subprocess.run", return_value=_ok_result()):
+    with patch("chips.harvester.enrichment.architecture.run_killing_tree", return_value=_ok_result()):
         result = ImportLinterAnalyzer(str(tmp_path)).analyze(["a.py", "b.py", "c.py"])
     assert result == []
 
@@ -181,7 +181,7 @@ def test_file_paths_param_accepted(tmp_path: Path) -> None:
 def test_real_temp_importlinter_file(tmp_path: Path) -> None:
     """Analyzer instantiates and detects the real temp config file."""
     _make_importlinter(tmp_path)
-    with patch("subprocess.run", return_value=_ok_result()):
+    with patch("chips.harvester.enrichment.architecture.run_killing_tree", return_value=_ok_result()):
         result = ImportLinterAnalyzer(str(tmp_path)).analyze([])
     assert result == []
 
@@ -199,7 +199,7 @@ def test_last_status_skipped_when_config_missing(tmp_path: Path) -> None:
 def test_last_status_ok_on_success(tmp_path: Path) -> None:
     _make_importlinter(tmp_path)
     analyzer = ImportLinterAnalyzer(str(tmp_path))
-    with patch("subprocess.run", return_value=_ok_result()):
+    with patch("chips.harvester.enrichment.architecture.run_killing_tree", return_value=_ok_result()):
         analyzer.analyze(["src/foo.py"])
     assert analyzer.last_status == "ok"
 
@@ -207,7 +207,7 @@ def test_last_status_ok_on_success(tmp_path: Path) -> None:
 def test_last_status_not_installed_when_lint_imports_missing(tmp_path: Path) -> None:
     _make_importlinter(tmp_path)
     analyzer = ImportLinterAnalyzer(str(tmp_path))
-    with patch("subprocess.run", side_effect=FileNotFoundError):
+    with patch("chips.harvester.enrichment.architecture.run_killing_tree", side_effect=FileNotFoundError):
         analyzer.analyze(["src/foo.py"])
     assert analyzer.last_status == "not_installed"
 
@@ -215,6 +215,6 @@ def test_last_status_not_installed_when_lint_imports_missing(tmp_path: Path) -> 
 def test_last_status_timed_out_when_lint_imports_times_out(tmp_path: Path) -> None:
     _make_importlinter(tmp_path)
     analyzer = ImportLinterAnalyzer(str(tmp_path))
-    with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="lint-imports", timeout=60)):
+    with patch("chips.harvester.enrichment.architecture.run_killing_tree", side_effect=subprocess.TimeoutExpired(cmd="lint-imports", timeout=60)):
         analyzer.analyze(["src/foo.py"])
     assert analyzer.last_status == "timed_out"

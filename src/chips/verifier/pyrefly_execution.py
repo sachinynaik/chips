@@ -10,6 +10,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from chips.process_tree import run_killing_tree
 from chips.verifier.static_finding_observation import StaticFindingObservation
 
 CommandRunner = Callable[..., subprocess.CompletedProcess[str]]
@@ -78,7 +79,7 @@ class PyreflyCommand:
 def execute_pyrefly_check(
     command: PyreflyCommand,
     *,
-    runner: CommandRunner = subprocess.run,
+    runner: CommandRunner = run_killing_tree,
 ) -> StaticFindingObservation:
     """Run Pyrefly once and return only observed, parseable diagnostics."""
     exit_code: int | None = None

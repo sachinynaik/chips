@@ -412,20 +412,38 @@ favour those tasks. The held-out run must not start until A1 is replaced (2026-1
 
 **Location:** `src/chips/verifier/test_execution.py` (`execute_test_command`),
 `src/chips/evaluation/forward_verifier.py` (`_worktree_runner`)
-**Status:** ACCEPTED 2026-12-02 (review finding V12) — follow-up PR.
+**Status:** ACCEPTED 2026-12-02 (review finding V12). **Half resolved:** the timeout half is fixed
+by `src/chips/process_tree.py` (`run_killing_tree`); the environment half is still open.
 **Behavior:** `execute_verification_plan` refuses to run test commands without an explicit runner,
 and the only runner in `src` (`_worktree_runner`) forbids a shell, fixes `cwd` to the candidate
 worktree, pins `PYTHONPATH` to its `src`, and strips the evaluator-only database keys. Everything else
 in the evaluator's environment (credentials, `HOME`, tool config) is inherited by the candidate's
-tests: the strip list is a denylist, not an allowlist. On timeout, `subprocess.run` kills only the
-direct child; a grandchild (an xdist worker, a server a test started) keeps running and can hold the
-output pipes open.
+tests: the strip list is a denylist, not an allowlist.
+Resolved: test commands, Pyrefly checks and the forward verifier's default runner now go through
+`run_killing_tree`, which starts the command in its own process group (POSIX) and kills the whole
+tree on timeout or abort (`taskkill /T` on Windows), so a grandchild no longer outlives the timeout.
+The enrichment analyzers (architecture, clones, graphify, pyrefly, security, semble, semgrep) use the
+same kill. A kill that fails is logged, the direct child is killed instead, and the caller still sees
+the command's own `TimeoutExpired` or abort.
+The forward-evaluation runners default to the same kill: `forward_baseline_compiler.py` (15 min),
+`forward_baseline_harvester.py` (2 h) and `forward_mutations.py` (no timeout, so only on an abort).
+Lost output on Windows: if a process outside the killed tree still holds the output pipes after the
+kill, the final 10 s read times out and the partial output is lost. CPython's Windows reader threads
+keep it until the pipe closes, so `TimeoutExpired` carries none. The timeout itself is still reported.
+Windows gap: `taskkill /T` walks the tree from the live child, so when the child has already exited,
+its grandchildren are orphaned and not killed (the `poll()` check skips the kill entirely). POSIX
+kills the group even after the leader exits. A grandchild still being created while `taskkill`
+walks the tree may also escape. `test_timeout_leaves_no_grandchild_running` once failed its
+"grandchild outlived the timeout kill" assertion in a full Windows run under load (2026-12-14),
+with a 3 s timeout, and passed four reruns. The cause is not proven: that race and a `taskkill` that
+failed or timed out (after which only the direct child is killed) looked the same. A `taskkill` that
+fails, times out or exits non-zero is now logged (non-zero can also mean the child had just exited
+by itself), and a failing test prints that log. The tests now leave
+the grandchild running well before the kill. L23 tracks the Job Object fix.
 **When it becomes a defect:** When a verifier runs tests from code CHIPS does not trust (an agent's
-patch in a held-out run) with real credentials in the evaluator's environment, or when a test
-command spawns long-lived children.
+patch in a held-out run) with real credentials in the evaluator's environment.
 **Follow-up:** Build the child environment from an allowlist, validated by one real forward-pilot
-run, and run test commands in their own process group with a tree kill on timeout (the Codex runner
-already does this; share it).
+run.
 
 ## L19 — "Shadow gate" names predate the A0 vocabulary
 
@@ -497,7 +515,7 @@ than overloading replay.
 ## L23 — An agent abort after the agent was reaped can leave its grandchildren running
 
 **Location:** `src/chips/evaluation/codex_exec_runner.py` (`_run_codex_process`),
-`src/chips/process_tree.py` once merged
+`src/chips/process_tree.py` (`kill_process_tree`, `run_killing_tree`)
 **Status:** ACCEPTED 2026-12-04 (review finding R6).
 **Behavior:** the tree kill runs only while the agent process is unreaped, because after a reap
 its pid (and POSIX group id) can name another process. If the agent exits and is reaped during the

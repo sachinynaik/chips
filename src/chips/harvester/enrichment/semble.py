@@ -1,8 +1,8 @@
 from __future__ import annotations
 import re
-import subprocess
 
 from chips.harvester.enrichment.models import AnalyzerStatus
+from chips.process_tree import run_killing_tree
 
 
 class SembleEnricher:
@@ -21,7 +21,7 @@ class SembleEnricher:
         for file_path in files_changed[:3]:
             line = file_lines.get(file_path, 1)
             try:
-                result = subprocess.run(
+                result = run_killing_tree(
                     ["semble", "find-related", file_path, str(line), self._repo_path],
                     capture_output=True,
                     text=True,

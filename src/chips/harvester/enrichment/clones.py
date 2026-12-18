@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 from chips.harvester.enrichment.models import AnalyzerStatus
+from chips.process_tree import run_killing_tree
 
 
 _MAX_RESULTS = 20
@@ -80,7 +81,7 @@ class JscpdAnalyzer:
             "--min-tokens", str(self._min_tokens),
         ] + list(file_paths)
 
-        subprocess.run(
+        run_killing_tree(
             cmd,
             capture_output=True,
             text=True,

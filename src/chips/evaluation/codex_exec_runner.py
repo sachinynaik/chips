@@ -25,6 +25,7 @@ from chips.evaluation.forward_execution import (
     ForwardArmRequest,
     ForwardArmSession,
 )
+from chips.process_tree import kill_process_tree as _kill_process_tree
 
 _logger = logging.getLogger(__name__)
 
@@ -140,6 +141,22 @@ def parse_codex_jsonl(
     )
 
 
+def _kill_agent_tree(process: subprocess.Popen[str]) -> None:
+    """Kill the agent's tree; if that fails, log it and kill at least the agent.
+
+    A kill that fails (a taskkill timeout) must not replace the timeout result or
+    the abort the caller has to see.
+    """
+    try:
+        _kill_process_tree(process)
+    except Exception:
+        _logger.warning("could not kill the agent process tree", exc_info=True)
+        try:
+            process.kill()
+        except Exception:
+            _logger.warning("could not kill the agent process either", exc_info=True)
+
+
 def _run_codex_process(
     command: list[str], prompt: str, cwd: Path, *, timeout_seconds: float = 600.0
 ) -> CodexProcessOutput:
@@ -169,8 +186,9 @@ def _run_codex_process(
     try:
         stdout, _stderr = process.communicate(prompt, timeout=timeout_seconds)
     except subprocess.TimeoutExpired as error:
+        # Empty on Windows: communicate() attaches no output to its timeout there.
         partial = _text(error.output)
-        _kill_process_tree(process)
+        _kill_agent_tree(process)
         try:
             stdout, _stderr = process.communicate(timeout=10)
         except subprocess.TimeoutExpired:
@@ -186,12 +204,8 @@ def _run_codex_process(
         # Only while unreaped: once reaped, the pid and POSIX group id may name
         # another process.
         if process.returncode is None:
-            # R7: a kill that fails (a taskkill timeout) must not replace the
-            # abort the caller has to see, and the killed child is reaped.
-            try:
-                _kill_process_tree(process)
-            except Exception:
-                _logger.warning("could not kill the agent process tree on abort", exc_info=True)
+            # R7: the killed child is reaped.
+            _kill_agent_tree(process)
             try:
                 process.wait(timeout=5)
             except Exception:
@@ -204,32 +218,6 @@ def _text(value: object) -> str:
     if isinstance(value, bytes):
         return value.decode(errors="replace")
     return value if isinstance(value, str) else ""
-
-
-_SIGKILL = 9  # signal.SIGKILL; the signal module lacks it on Windows
-
-
-def _kill_process_tree(process: subprocess.Popen[str]) -> None:
-    if sys.platform == "win32":
-        if process.poll() is None:
-            subprocess.run(
-                ["taskkill.exe", "/F", "/T", "/PID", str(process.pid)],
-                capture_output=True,
-                check=False,
-                timeout=10,
-            )
-    else:
-        # The group outlives its leader, so kill it even if the child exited.
-        # start_new_session made the child's pid the group id.
-        try:
-            # The group outlives its leader. Safe while the leader is unreaped:
-            # a timed-out communicate() does not reap, so the pid (the group id)
-            # cannot have been reused. Do not reap before this call.
-            os.killpg(process.pid, _SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-    if process.poll() is None:
-        process.kill()
 
 
 def _command_for(config: CodexExecConfig) -> list[str]:

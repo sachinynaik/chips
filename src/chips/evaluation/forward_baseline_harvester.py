@@ -17,6 +17,7 @@ from chips.evaluation.environment import (
 from chips.evaluation.forward import ForwardTask
 from chips.evaluation.forward_baseline_environment import baseline_child_environment
 from chips.evaluation.runtime import ForwardTaskEvidence, ReplayRuntimeConfig
+from chips.process_tree import run_killing_tree
 
 
 BaselineProcessRunner = Callable[..., subprocess.CompletedProcess[str]]
@@ -81,7 +82,7 @@ def provision_forward_evidence_in_baseline(
     migrate: MigrationRunner,
     target_factory: TargetFactory = _target_factory,
     ensure_target: TargetProvisioner = ensure_replay_database,
-    run_process: BaselineProcessRunner = subprocess.run,
+    run_process: BaselineProcessRunner = run_killing_tree,
     resolve_worktree_revision: WorktreeRevisionResolver = _resolve_worktree_revision,
     python_executable: str = sys.executable,
     repository_id: str | None = None,

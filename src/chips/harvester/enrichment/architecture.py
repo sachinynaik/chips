@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 
 from chips.harvester.enrichment.models import AnalyzerStatus
+from chips.process_tree import run_killing_tree
 
 
 class ImportLinterAnalyzer:
@@ -34,7 +35,7 @@ class ImportLinterAnalyzer:
             return []
 
         try:
-            result = subprocess.run(
+            result = run_killing_tree(
                 ["lint-imports", "--config", str(config)],
                 capture_output=True,
                 text=True,

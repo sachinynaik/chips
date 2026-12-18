@@ -16,6 +16,7 @@ from chips.evaluation.evaluator_snapshots import EvaluatorSnapshotRepository
 from chips.evaluation.forward import ForwardTask, PersistedBrief
 from chips.evaluation.forward_baseline_environment import baseline_child_environment
 from chips.harvester.repository_scope import RepositoryScope
+from chips.process_tree import run_killing_tree
 
 
 BaselineProcessRunner = Callable[..., subprocess.CompletedProcess[str]]
@@ -106,7 +107,7 @@ def compile_forward_brief_in_baseline(
     environment: Mapping[str, str],
     connection_factory: ConnectionFactory,
     repository_factory: SnapshotRepositoryFactory = _snapshot_repository,
-    run_process: BaselineProcessRunner = subprocess.run,
+    run_process: BaselineProcessRunner = run_killing_tree,
     resolve_worktree_revision: WorktreeRevisionResolver = _resolve_worktree_revision,
     python_executable: str = sys.executable,
 ) -> PersistedBrief:

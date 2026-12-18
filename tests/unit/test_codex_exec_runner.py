@@ -584,3 +584,51 @@ def test_an_abort_reaps_the_killed_agent(monkeypatch) -> None:
         _run_codex_process(["codex", "exec"], "task", Path("repo"), timeout_seconds=5.0)
 
     assert getattr(_FakePopen.instances[0], "waited", False) is True
+
+
+@pytest.mark.parametrize(
+    "kill_error",
+    [subprocess.TimeoutExpired(["taskkill.exe"], 10), OSError("taskkill missing")],
+    ids=["taskkill_timeout", "os_error"],
+)
+def test_a_failing_tree_kill_does_not_replace_the_timeout_result(
+    monkeypatch, caplog, kill_error
+) -> None:
+    # root-claude 2026-12-18: the timeout path called the tree kill unguarded, so a
+    # failing taskkill escaped in place of the returncode-124 result.
+    import logging
+
+    _install_popen(
+        monkeypatch,
+        [subprocess.TimeoutExpired(["codex"], 5.0, output="early"),
+         subprocess.TimeoutExpired(["codex"], 10.0)],
+    )
+
+    def kill_fails(process):
+        raise kill_error
+
+    monkeypatch.setattr("chips.evaluation.codex_exec_runner._kill_process_tree", kill_fails)
+    monkeypatch.setattr(logging.getLogger("chips.evaluation.codex_exec_runner"), "disabled", False)
+
+    with caplog.at_level("WARNING", logger="chips.evaluation.codex_exec_runner"):
+        output = _run_codex_process(["codex", "exec"], "task", Path("repo"), timeout_seconds=5.0)
+
+    assert output.returncode == 124
+    assert "early" in output.stdout and "timed out after 5.0 seconds" in output.stdout
+    # The direct child is killed even when the tree kill is not possible.
+    assert _FakePopen.instances[0].killed is True
+    assert any("could not kill" in record.getMessage() for record in caplog.records)
+
+
+def test_a_failing_tree_kill_on_abort_still_kills_the_agent_itself(monkeypatch) -> None:
+    _install_popen(monkeypatch, [KeyboardInterrupt()])
+
+    def kill_fails(process):
+        raise OSError("taskkill missing")
+
+    monkeypatch.setattr("chips.evaluation.codex_exec_runner._kill_process_tree", kill_fails)
+
+    with pytest.raises(KeyboardInterrupt):
+        _run_codex_process(["codex", "exec"], "task", Path("repo"), timeout_seconds=5.0)
+
+    assert _FakePopen.instances[0].killed is True
