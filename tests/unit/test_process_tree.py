@@ -13,7 +13,12 @@ from uuid import uuid4
 
 import pytest
 
-from chips.evaluation import forward_verifier
+from chips.evaluation import (
+    forward_baseline_compiler,
+    forward_baseline_harvester,
+    forward_mutations,
+    forward_verifier,
+)
 from chips.process_tree import run_killing_tree
 from chips.verifier.pyrefly_execution import execute_pyrefly_check
 # Aliased: a module-level name starting with "Test" is collected by pytest and warns.
@@ -105,6 +110,15 @@ def test_timeout_raises_timeout_expired_with_partial_output() -> None:
     assert "partial" in (text or "")
 
 
+@pytest.fixture
+def kill_log(monkeypatch, caplog):
+    """The kill's own log, so a surviving grandchild says whether the kill failed (N2)."""
+    # migrations/env.py's fileConfig() disables loggers that already exist.
+    monkeypatch.setattr(logging.getLogger("chips.process_tree"), "disabled", False)
+    caplog.set_level(logging.WARNING, logger="chips.process_tree")
+    return lambda: caplog.text or "no kill failure was logged (suspect the taskkill walk race)"
+
+
 # Timing (root-claude F3, PR #17): the grandchild must be running well before the
 # kill, its marker must fall well after the kill, and the check well after that,
 # so machine load (an act gate, a DB run) cannot fail these tests on timing alone.
@@ -113,7 +127,7 @@ _GRANDCHILD_LIVE_SECONDS = 12
 _SETTLE_SECONDS = 14
 
 
-def test_timeout_leaves_no_grandchild_running(tmp_path: Path) -> None:
+def test_timeout_leaves_no_grandchild_running(tmp_path: Path, kill_log) -> None:
     # subprocess.run kills only the direct child: the grandchild kept running and
     # held the output pipes, so the call blocked well past its timeout.
     child, spawned, survived = _grandchild_script(
@@ -130,10 +144,10 @@ def test_timeout_leaves_no_grandchild_running(tmp_path: Path) -> None:
 
     assert spawned.exists(), "the grandchild never started, so nothing was tested"
     assert elapsed < _TIMEOUT_SECONDS + 6, "the final read waited on pipes a surviving grandchild held"
-    assert not survived.exists(), "the grandchild outlived the timeout kill"
+    assert not survived.exists(), f"the grandchild outlived the timeout kill: {kill_log()}"
 
 
-def test_an_abort_leaves_no_grandchild_running(tmp_path: Path, monkeypatch) -> None:
+def test_an_abort_leaves_no_grandchild_running(tmp_path: Path, monkeypatch, kill_log) -> None:
     child, spawned, survived = _grandchild_script(
         _fresh(tmp_path), live_seconds=_GRANDCHILD_LIVE_SECONDS
     )
@@ -155,10 +169,12 @@ def test_an_abort_leaves_no_grandchild_running(tmp_path: Path, monkeypatch) -> N
     time.sleep(_SETTLE_SECONDS)
 
     assert spawned.exists(), "the grandchild never started, so nothing was tested"
-    assert not survived.exists(), "the grandchild outlived the abort"
+    assert not survived.exists(), f"the grandchild outlived the abort: {kill_log()}"
 
 
-def test_verifier_test_command_timeout_leaves_no_grandchild_running(tmp_path: Path) -> None:
+def test_verifier_test_command_timeout_leaves_no_grandchild_running(
+    tmp_path: Path, kill_log
+) -> None:
     # L18: execute_test_command defaulted to subprocess.run.
     child, spawned, survived = _grandchild_script(
         _fresh(tmp_path), live_seconds=_GRANDCHILD_LIVE_SECONDS
@@ -175,7 +191,7 @@ def test_verifier_test_command_timeout_leaves_no_grandchild_running(tmp_path: Pa
 
     assert spawned.exists(), "the grandchild never started, so nothing was tested"
     assert observation.payload["timed_out"] is True
-    assert not survived.exists(), "the grandchild outlived the verifier timeout"
+    assert not survived.exists(), f"the grandchild outlived the verifier timeout: {kill_log()}"
 
 
 @pytest.mark.parametrize(
@@ -184,10 +200,20 @@ def test_verifier_test_command_timeout_leaves_no_grandchild_running(tmp_path: Pa
         (execute_pyrefly_check, "runner"),
         (forward_verifier.execute_forward_verification, "run_process"),
         (forward_verifier.execute_forward_baseline_preflight, "run_process"),
+        (forward_baseline_compiler.compile_forward_brief_in_baseline, "run_process"),
+        (forward_baseline_harvester.provision_forward_evidence_in_baseline, "run_process"),
+        (forward_mutations.run_targeted_mutations, "run_process"),
     ],
-    ids=["pyrefly_check", "forward_verification", "forward_baseline"],
+    ids=[
+        "pyrefly_check",
+        "forward_verification",
+        "forward_baseline",
+        "baseline_compiler",
+        "baseline_harvester",
+        "targeted_mutations",
+    ],
 )
-def test_verifier_entry_points_default_to_the_tree_killing_runner(function, parameter) -> None:
+def test_long_running_entry_points_default_to_the_tree_killing_runner(function, parameter) -> None:
     assert inspect.signature(function).parameters[parameter].default is run_killing_tree
 
 class _AbortingPopen:

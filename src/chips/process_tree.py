@@ -76,9 +76,10 @@ def run_killing_tree(
 ) -> subprocess.CompletedProcess[Any]:
     """A shell-free ``subprocess.run`` whose timeout or abort kills the whole tree.
 
-    Raises ``subprocess.TimeoutExpired`` (with whatever output was read) after
-    the tree is killed, and ``CalledProcessError`` under ``check=True``, exactly
-    as ``subprocess.run`` does, so callers keep their existing handlers.
+    Raises ``subprocess.TimeoutExpired`` after the tree is killed, with the output
+    read so far (on Windows none, if a survivor still holds the pipes: L18), and
+    ``CalledProcessError`` under ``check=True``, as ``subprocess.run`` does, so
+    callers keep their existing handlers.
     """
     pipe = subprocess.PIPE if capture_output else None
     process = subprocess.Popen(

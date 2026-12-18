@@ -413,9 +413,11 @@ tree on timeout or abort (`taskkill /T` on Windows), so a grandchild no longer o
 The enrichment analyzers (architecture, clones, graphify, pyrefly, security, semble, semgrep) use the
 same kill. A kill that fails is logged, the direct child is killed instead, and the caller still sees
 the command's own `TimeoutExpired` or abort.
-Not yet converted: the forward-evaluation runners still default to `subprocess.run`, so their
-timeouts kill one process: `forward_baseline_compiler.py` (15 min), `forward_baseline_harvester.py`
-(2 h) and `forward_mutations.py` (the evaluator command per mutant).
+The forward-evaluation runners default to the same kill: `forward_baseline_compiler.py` (15 min),
+`forward_baseline_harvester.py` (2 h) and `forward_mutations.py` (no timeout, so only on an abort).
+Lost output on Windows: if a process outside the killed tree still holds the output pipes after the
+kill, the final 10 s read times out and the partial output is lost. CPython's Windows reader threads
+keep it until the pipe closes, so `TimeoutExpired` carries none. The timeout itself is still reported.
 Windows gap: `taskkill /T` walks the tree from the live child, so when the child has already exited,
 its grandchildren are orphaned and not killed (the `poll()` check skips the kill entirely). POSIX
 kills the group even after the leader exits. A grandchild still being created while `taskkill`
