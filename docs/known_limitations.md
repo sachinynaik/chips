@@ -20,14 +20,26 @@ and a `@require_tenant` decorator for public entrypoints.
 
 ---
 
-## L2 — Tenant predicate logic is duplicated across four retrieval functions
+## L2 — Tenant predicates are hand-written in many queries, with two meanings of `None`
 
-**Location:** `retrieve_memories`, `retrieve_file_signals`, `retrieve_diffs`,
-`retrieve_cochanges` in `src/chips/compiler/retrieval.py`
-**Behavior:** Each function hand-rolls the same three-line conditions/params pattern.
-**When it becomes a defect:** The first edit that changes one function but not the others.
-One missed `tenant_id` clause reopens the L1 exposure silently.
-**Follow-up:** Extract a `_tenant_clause(tenant_id) -> tuple[str, list]` helper. v2 refactor.
+**Location:** (re-audited 2026-12-13 on c67ce59; the original location, the four functions in
+`src/chips/compiler/retrieval.py`, is stale: they now delegate to `harvester/storage.py`, which uses the
+helper.) The helper the original follow-up proposed exists: `src/chips/tenant.py` (`build_tenant_scope`,
+`apply_tenant_clause`). Hand-written clauses remain in the compiler, memory, verifier, harvester and MCP
+tool repositories; the full site list is in the design note
+`Z:\claude\chips\plans\2026-12-13-tenant-predicate-helper.md`.
+**Behavior:** Two meanings of `tenant_id=None` are in use. *Any* (L1): `None` adds no tenant filter.
+*Exact*: `None` matches only untenanted rows (`tenant_id IS NULL`, or `IS NOT DISTINCT FROM`), as in
+`brief_snapshot_repository.py`, `learning_replay_repository.py` and `mcp/tools/briefs.py`
+(`_tenant_clause`). In a dozen queries (for example `brief_evidence_bundle_repository.py:22-25`,
+`verifier/verifier.py:57-60`) `build_tenant_scope` supplies the parameters while the SQL clause is
+written again by hand beside it, so the two must be kept in step by hand.
+**When it becomes a defect:** The first edit that copies the wrong meaning (*Any* where *Exact* was
+meant widens tenant access, reopening L1 for that query), or changes the hand-written clause and not
+the parameters beside it.
+**Follow-up:** two helpers returning SQL and parameters together (`tenant_any`, `tenant_exact`), used
+first where the clause is duplicated beside `build_tenant_scope`; design note above, for review before
+code.
 
 ---
 
@@ -430,16 +442,25 @@ its own migration.
 
 ## L20 — Migration nits from the September range
 
-**Location:** `migrations/versions/017_add_harvester_status.py`, `035_add_raw_git_repository_scope.py`,
-`025_add_verification_lifecycle_events.py`, `026_add_constraint_supersession_audit.py`
-**Status:** ACCEPTED 2026-12-02 (review finding H10).
-**Behavior:** 017's docstring says `Revises: 016_add_brief_hypotheses` while `down_revision` is
-`"016"` (the code is right; the docstring is stale). 035 builds its index on `cortex_git_commits`
-without `CONCURRENTLY`, so it locks writes to the table while it builds. The append-only triggers in
-025 and 026 fire on `UPDATE OR DELETE` but not on `TRUNCATE`, so a `TRUNCATE` bypasses them.
+**Location:** `migrations/versions/035_add_raw_git_repository_scope.py`; the append-only triggers in
+`025_add_verification_lifecycle_events.py`, `026_add_constraint_supersession_audit.py`,
+`028_add_learning_replay_events.py`, `029_add_verification_artifacts.py`,
+`037_add_evaluator_brief_snapshots.py`
+**Status:** ACCEPTED 2026-12-02 (review finding H10). 017's stale `Revises:` docstring line is fixed
+(2026-12-13). Owner ruling 2026-12-13: no TRUNCATE trigger (see below).
+**Behavior:** 035 builds its index on `cortex_git_commits` without `CONCURRENTLY`, so it locks writes
+to the table while it builds; an applied migration is not edited, so this stays. Five tables are
+append-only by trigger (`cortex_verification_lifecycle_events`, `cortex_constraint_supersessions`,
+`cortex_learning_replay_events`, `cortex_verification_artifacts`, `cortex_evaluator_brief_snapshots`):
+each trigger fires `BEFORE UPDATE OR DELETE`, and a `TRUNCATE` skips row triggers, so it empties them.
+A `BEFORE TRUNCATE` trigger is deliberately not added: the test harness (`tests/conftest.py`,
+`_clear_cortex_test_data`) truncates every `cortex_*` table between tests, and a session setting that let it through would be
+open to anyone with `TRUNCATE` rights as well.
 **When it becomes a defect:** 035 — applying it to a large, live `cortex_git_commits` while the harvester
-writes. The triggers — when the append-only tables are relied on as audit evidence against an operator
-with `TRUNCATE` rights. The docstring never affects behavior.
+writes. The triggers — when these tables are relied on as audit evidence against an operator with
+`TRUNCATE` rights.
+**Follow-up:** the defence is database privileges, not a trigger: the production application role
+gets no `TRUNCATE` on the five tables (`REVOKE TRUNCATE ... FROM <app role>`). The test role keeps it.
 
 ## L21 — Incremental snapshots can differ from a rebuild when commits arrive out of date order
 

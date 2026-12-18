@@ -73,6 +73,13 @@ def _require_sha(value: str) -> str:
 
 
 class GitReader:
+    """Reads one repository for one run.
+
+    The listed and pending commits of a pinned range are cached on the reader,
+    and the pending list is not refreshed after a page is ingested. Build a new
+    reader for every run (the daemon does); never keep one across runs.
+    """
+
     def __init__(self, repo_path: str) -> None:
         import git
         self._repo = git.Repo(repo_path)
@@ -80,6 +87,20 @@ class GitReader:
     def head_sha(self) -> str:
         """The commit HEAD points at now; a run pins its range to it."""
         return self._repo.git.rev_parse("--verify", "HEAD^{commit}").strip()
+
+    def has_commit(self, sha: str) -> bool:
+        """Whether ``sha`` names a commit in this repository's object database.
+
+        Any git failure counts as missing, a transient one included: the caller then
+        lists the whole history once, which costs time but never skips a commit.
+        """
+        import git
+
+        try:
+            self._repo.git.cat_file("-e", f"{_require_sha(sha)}^{{commit}}")
+        except git.GitCommandError:
+            return False
+        return True
 
     def list_range(self, since_sha: str | None, until_sha: str) -> list[str]:
         """Every commit in ``since_sha..until_sha``, oldest first, parents before children.
@@ -161,6 +182,19 @@ class GitReader:
             done = set(known(listed)) if listed else set()
             cache[key] = [sha for sha in listed if sha not in done]
         return cache[key]
+
+    def pending_count(
+        self,
+        since_sha: str | None,
+        until_sha: str,
+        known: Callable[[list[str]], Collection[str]],
+    ) -> int:
+        """How many commits of the pinned range were pending when the run listed it.
+
+        The same list ``commits_since`` pages through (asked once per range), so a
+        caller can tell how many are left after the pages it has read.
+        """
+        return len(self._pending(since_sha, until_sha, self.list_range(since_sha, until_sha), known))
 
     def commits_between(
         self,

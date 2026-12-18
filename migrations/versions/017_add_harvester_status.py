@@ -1,7 +1,7 @@
 """add harvester status table
 
 Revision ID: 017
-Revises: 016_add_brief_hypotheses
+Revises: 016
 Create Date: 2026-08-09
 """
 

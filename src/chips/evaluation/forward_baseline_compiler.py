@@ -11,7 +11,6 @@ import sys
 from typing import Any
 from uuid import UUID
 
-from chips.compiler.brief_snapshot_repository import BriefSnapshotRepository
 from chips.compiler.file_selection import explicit_file_selection
 from chips.evaluation.evaluator_snapshots import EvaluatorSnapshotRepository
 from chips.evaluation.forward import ForwardTask, PersistedBrief
@@ -21,7 +20,9 @@ from chips.harvester.repository_scope import RepositoryScope
 
 BaselineProcessRunner = Callable[..., subprocess.CompletedProcess[str]]
 ConnectionFactory = Callable[[], Any]
-SnapshotRepositoryFactory = Callable[[Any], BriefSnapshotRepository]
+# The baseline path records a derived snapshot (E2), which only the evaluator
+# repository can do, so the factory must return one.
+SnapshotRepositoryFactory = Callable[[Any], EvaluatorSnapshotRepository]
 WorktreeRevisionResolver = Callable[[Path], str]
 
 _BASELINE_COMPILER_PROGRAM = """

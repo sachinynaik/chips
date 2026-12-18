@@ -657,11 +657,13 @@ def test_run_once_stops_after_max_pages_and_marks_the_run_succeeded():
     with patch("chips.harvester.daemon.GitReader") as mock_reader:
         reader = mock_reader.return_value
         reader.commits_since.side_effect = lambda **kw: pages[kw["offset"]]
+        reader.pending_count.return_value = len(backlog)
         with _all_new_ingestion() as ingestion:
             with patch("chips.harvester.daemon.MemoryRepository"):
                 count = daemon.run_once(limit=3, max_pages=2)
 
     assert count == 6
+    assert daemon.pending_after_run == 1
     assert [c.kwargs["offset"] for c in reader.commits_since.call_args_list] == [0, 3]
     ingested = [c.args[0] for c in ingestion.return_value.ingest_commits.call_args_list]
     assert ingested == [backlog[0:3], backlog[3:6]]
@@ -764,3 +766,285 @@ def test_run_once_asks_the_store_which_listed_commits_are_already_in_truth():
         daemon.run_once()
     known = mock_reader.return_value.commits_since.call_args.kwargs["known"]
     assert known == daemon._harvester_store.ingested_shas_among
+
+
+# ── One GitReader per run: its range caches assume one pinned HEAD ───────────
+
+
+def test_each_run_builds_its_own_git_reader():
+    # root-claude (PR #16 re-review): GitReader caches the listed and the pending
+    # commits of a pinned range. A reader kept across runs would serve the pending
+    # list from before the previous run ingested part of it.
+    daemon = _daemon()
+    with patch("chips.harvester.daemon.GitReader") as mock_reader:
+        mock_reader.return_value.commits_since.return_value = []
+        daemon.run_once()
+        daemon.run_once()
+    assert mock_reader.call_count == 2
+
+# ── Paging failure paths (root-claude L3, PR #16 re-review) ─────────────────────
+
+
+@pytest.fixture()
+def daemon_logger_enabled(monkeypatch):
+    # migrations/env.py calls logging.config.fileConfig(), which disables every logger
+    # that already exists; once a DB test has run the migrations, the daemon's
+    # warnings are dropped. Re-enable it for the test that asserts on them.
+    import logging
+
+    monkeypatch.setattr(logging.getLogger("chips.harvester.daemon"), "disabled", False)
+
+
+@pytest.fixture()
+def fresh_dir():
+    # The project tmp_path (tests/conftest.py) is reused across runs and never
+    # emptied; a repository built in it would grow commits from earlier runs.
+    import shutil
+    import tempfile
+    from pathlib import Path
+
+    path = Path(tempfile.mkdtemp(prefix="chips_daemon_paging_"))
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _dated_repo(path, days):
+    """A real repository with one commit per entry of ``days``; returns the shas, oldest first."""
+    import git
+
+    repo = git.Repo.init(path)
+    with repo.config_writer() as cw:
+        cw.set_value("user", "name", "Tester")
+        cw.set_value("user", "email", "tester@example.invalid")
+    shas = []
+    for index, day in enumerate(days):
+        (path / f"f{index}.txt").write_text(f"{index}\n")
+        repo.index.add([f"f{index}.txt"])
+        stamp = f"{1_767_268_800 + day * 86_400} +0000"
+        shas.append(repo.index.commit(f"fix {index}", author_date=stamp, commit_date=stamp).hexsha)
+    return repo, shas
+
+
+def _ingest_into(truth: dict[str, str]):
+    def ingest(commits):
+        new = [commit for commit in commits if commit.sha not in truth]
+        truth.update({commit.sha: commit.committed_at for commit in new})
+        return new
+
+    return ingest
+
+
+def test_a_failure_on_page_two_keeps_page_one_and_the_next_run_resumes_after_it(fresh_dir):
+    _, shas = _dated_repo(fresh_dir, (1, 2, 3, 4))
+    truth: dict[str, str] = {}
+    status_repo = MagicMock()
+    conn = _conn()
+    daemon = HarvesterDaemon(
+        conn=conn,
+        embedder=_embedder(),
+        repo_path=str(fresh_dir),
+        harvester_store=_truth_store(truth),
+        status_repository=status_repo,
+    )
+    ingest = _ingest_into(truth)
+    calls: list[list[str]] = []
+
+    def failing_on_page_two(commits):
+        calls.append([commit.sha for commit in commits])
+        if len(calls) == 2:
+            raise RuntimeError("page two failed")
+        return ingest(commits)
+
+    with patch("chips.harvester.daemon.GitIngestion") as ingestion:
+        ingestion.return_value.ingest_commits.side_effect = failing_on_page_two
+        with patch("chips.harvester.daemon.MemoryRepository"):
+            with pytest.raises(RuntimeError, match="page two failed"):
+                daemon.run_once(limit=2)
+            # Page one was committed in its own transaction before page two began.
+            assert conn.commit.call_count == 1
+            assert sorted(truth) == sorted(shas[:2])
+            status_repo.mark_failed.assert_called_once()
+            status_repo.mark_succeeded.assert_not_called()
+
+            daemon.run_once(limit=2)
+
+    assert calls[2] == shas[2:4]
+    assert sorted(truth) == sorted(shas)
+
+
+def test_a_lease_lost_between_pages_stops_before_page_two_is_ingested(fresh_dir):
+    _, shas = _dated_repo(fresh_dir, (1, 2, 3, 4))
+    truth: dict[str, str] = {}
+    status_repo = MagicMock()
+    heartbeat_repo = MagicMock()
+    conn = _conn()
+    lease = {"held": True}
+    conn.commit.side_effect = lambda: lease.update(held=False)  # the lease expires once page one commits
+    heartbeat_repo.heartbeat.side_effect = lambda run_id: lease["held"]
+    daemon = HarvesterDaemon(
+        conn=conn,
+        embedder=_embedder(),
+        repo_path=str(fresh_dir),
+        harvester_store=_truth_store(truth),
+        status_repository=status_repo,
+        heartbeat_status_repository=heartbeat_repo,
+    )
+
+    with patch("chips.harvester.daemon.GitIngestion") as ingestion:
+        ingestion.return_value.ingest_commits.side_effect = _ingest_into(truth)
+        with patch("chips.harvester.daemon.MemoryRepository"):
+            with pytest.raises(RuntimeError, match="harvester lease was lost"):
+                daemon.run_once(limit=2)
+
+    assert ingestion.return_value.ingest_commits.call_count == 1
+    assert sorted(truth) == sorted(shas[:2])
+    status_repo.mark_failed.assert_called_once()
+    status_repo.mark_succeeded.assert_not_called()
+
+# ── A capped run says when commits remain, and the polling loop drains them ────
+
+
+def test_a_capped_run_reports_how_many_commits_remain(fresh_dir):
+    _, shas = _dated_repo(fresh_dir, (1, 2, 3, 4, 5))
+    truth: dict[str, str] = {}
+    daemon = HarvesterDaemon(
+        conn=_conn(),
+        embedder=_embedder(),
+        repo_path=str(fresh_dir),
+        harvester_store=_truth_store(truth),
+    )
+    seen = []
+    with patch("chips.harvester.daemon.GitIngestion") as ingestion:
+        ingestion.return_value.ingest_commits.side_effect = _ingest_into(truth)
+        with patch("chips.harvester.daemon.MemoryRepository"):
+            for _ in shas:
+                daemon.run_once(limit=1, max_pages=1)
+                seen.append((daemon.more_pending, daemon.pending_after_run, daemon.ingested_in_last_run))
+
+    assert seen == [(True, 4, 1), (True, 3, 1), (True, 2, 1), (True, 1, 1), (False, 0, 1)]
+
+
+def _scripted_runs(daemon, outcomes):
+    """Replace run_once with runs that end with the given (pending, ingested) counts."""
+    remaining = list(outcomes)
+
+    def run_once(**_kwargs):
+        daemon.pending_after_run, daemon.ingested_in_last_run = remaining.pop(0)
+        return 0
+
+    return patch.object(daemon, "run_once", side_effect=run_once)
+
+
+def test_the_polling_loop_does_not_wait_while_a_capped_run_left_commits():
+    daemon = _daemon()
+    with _scripted_runs(daemon, [(5, 10), (0, 5)]) as run_once:
+        with patch("chips.harvester.daemon.time.sleep", side_effect=KeyboardInterrupt) as sleep:
+            with pytest.raises(KeyboardInterrupt):
+                daemon.run()
+    assert run_once.call_count == 2
+    sleep.assert_called_once()
+
+
+def test_the_polling_loop_waits_when_a_capped_run_made_no_progress(caplog, daemon_logger_enabled):
+    # A run that ingested nothing must not be repeated at once, or the loop spins,
+    # and the unexpected state is logged rather than silent.
+    import logging
+
+    daemon = _daemon()
+    with _scripted_runs(daemon, [(5, 0)]) as run_once:
+        with patch("chips.harvester.daemon.time.sleep", side_effect=KeyboardInterrupt):
+            with caplog.at_level(logging.WARNING, logger="chips.harvester.daemon"):
+                with pytest.raises(KeyboardInterrupt):
+                    daemon.run()
+    assert run_once.call_count == 1
+    assert any("none ingested" in record.getMessage() for record in caplog.records)
+
+
+def test_a_failed_run_reports_nothing_pending():
+    daemon = _daemon()
+    daemon.pending_after_run, daemon.ingested_in_last_run = 5, 3  # left by an earlier run
+    with patch("chips.harvester.daemon.GitReader") as mock_reader:
+        mock_reader.return_value.commits_since.side_effect = RuntimeError("boom")
+        with pytest.raises(RuntimeError):
+            daemon.run_once(max_pages=1)
+    assert (daemon.more_pending, daemon.pending_after_run, daemon.ingested_in_last_run) == (False, 0, 0)
+
+
+def test_the_remaining_count_leaves_out_relisted_commits_already_in_truth(fresh_dir):
+    # R10 history: after the future-dated second commit is ingested, each run
+    # lists again commits already in truth. Only pending ones count as remaining.
+    _, shas = _dated_repo(fresh_dir, (1, 100, 2, 3, 4))
+    truth: dict[str, str] = {}
+    daemon = HarvesterDaemon(
+        conn=_conn(),
+        embedder=_embedder(),
+        repo_path=str(fresh_dir),
+        harvester_store=_truth_store(truth),
+    )
+    remaining = []
+    with patch("chips.harvester.daemon.GitIngestion") as ingestion:
+        ingestion.return_value.ingest_commits.side_effect = _ingest_into(truth)
+        with patch("chips.harvester.daemon.MemoryRepository"):
+            for _ in shas:
+                daemon.run_once(limit=1, max_pages=1)
+                remaining.append(daemon.pending_after_run)
+
+    assert remaining == [4, 3, 2, 1, 0]
+    assert sorted(truth) == sorted(shas)
+
+
+# ── Q18: a cursor commit pruned from the repository does not wedge polling ─────
+
+
+def test_a_cursor_pruned_from_the_repository_falls_back_to_the_whole_history(
+    fresh_dir, caplog, daemon_logger_enabled
+):
+    # The cursor is the date-latest ingested commit. A future-dated commit on a
+    # branch that was reset away and garbage-collected no longer exists, so
+    # `cursor..HEAD` failed on every poll (git exit 128) and ingestion stopped for
+    # good. The run now lists from the root; commits already in truth are dropped
+    # (R10), so only the new ones are ingested.
+    import logging
+
+    repo, shas = _dated_repo(fresh_dir, (1, 2))
+    (fresh_dir / "x.txt").write_text("x\n")
+    repo.index.add(["x.txt"])
+    stamp = f"{1_767_268_800 + 100 * 86_400} +0000"
+    pruned = repo.index.commit("x", author_date=stamp, commit_date=stamp).hexsha
+    truth: dict[str, str] = {}
+    ingest = _ingest_into(truth)
+    daemon = HarvesterDaemon(
+        conn=_conn(),
+        embedder=_embedder(),
+        repo_path=str(fresh_dir),
+        harvester_store=_truth_store(truth),
+    )
+    calls: list[list[str]] = []
+
+    def recording(commits):
+        calls.append([commit.sha for commit in commits])
+        return ingest(commits)
+
+    with patch("chips.harvester.daemon.GitIngestion") as ingestion:
+        ingestion.return_value.ingest_commits.side_effect = recording
+        with patch("chips.harvester.daemon.MemoryRepository"):
+            daemon.run_once(limit=10)
+            assert daemon._last_ingested_sha() == pruned
+
+            repo.git.reset("--hard", shas[1])
+            (fresh_dir / "c.txt").write_text("c\n")
+            repo.index.add(["c.txt"])
+            stamp = f"{1_767_268_800 + 3 * 86_400} +0000"
+            new = repo.index.commit("c", author_date=stamp, commit_date=stamp).hexsha
+            repo.git.reflog("expire", "--expire=now", "--all")
+            repo.git.gc("--prune=now")
+
+            with caplog.at_level(logging.WARNING, logger="chips.harvester.daemon"):
+                daemon.run_once(limit=10)
+                assert daemon.ingested_in_last_run == 1
+                daemon.run_once(limit=10)  # the next poll also succeeds, with nothing new
+                assert daemon.ingested_in_last_run == 0
+
+    assert new in truth
+    assert calls[1:] == [[new]]  # only the new commit; history already in truth is dropped
+    assert any(pruned in record.getMessage() for record in caplog.records)
