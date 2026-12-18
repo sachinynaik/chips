@@ -424,7 +424,9 @@ kills the group even after the leader exits. A grandchild still being created wh
 walks the tree may also escape. `test_timeout_leaves_no_grandchild_running` once failed its
 "grandchild outlived the timeout kill" assertion in a full Windows run under load (2026-12-14),
 with a 3 s timeout, and passed four reruns. The cause is not proven: that race and a `taskkill` that
-failed or timed out (after which only the direct child is killed) look the same. The tests now leave
+failed or timed out (after which only the direct child is killed) looked the same. A `taskkill` that
+fails, times out or exits non-zero is now logged (non-zero can also mean the child had just exited
+by itself), and a failing test prints that log. The tests now leave
 the grandchild running well before the kill. L23 tracks the Job Object fix.
 **When it becomes a defect:** When a verifier runs tests from code CHIPS does not trust (an agent's
 patch in a held-out run) with real credentials in the evaluator's environment.

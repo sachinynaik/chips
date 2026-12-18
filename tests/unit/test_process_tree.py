@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -19,7 +20,7 @@ from chips.evaluation import (
     forward_mutations,
     forward_verifier,
 )
-from chips.process_tree import run_killing_tree
+from chips.process_tree import kill_process_tree, run_killing_tree
 from chips.verifier.pyrefly_execution import execute_pyrefly_check
 # Aliased: a module-level name starting with "Test" is collected by pytest and warns.
 from chips.verifier.test_execution import TestCommand as VerifierTestCommand
@@ -116,7 +117,7 @@ def kill_log(monkeypatch, caplog):
     # migrations/env.py's fileConfig() disables loggers that already exist.
     monkeypatch.setattr(logging.getLogger("chips.process_tree"), "disabled", False)
     caplog.set_level(logging.WARNING, logger="chips.process_tree")
-    return lambda: caplog.text or "no kill failure was logged (suspect the taskkill walk race)"
+    return lambda: caplog.text or "no kill failure was logged (suspect a grandchild the kill did not see)"
 
 
 # Timing (root-claude F3, PR #17): the grandchild must be running well before the
@@ -299,6 +300,26 @@ def test_a_failing_tree_kill_does_not_replace_the_timeout(monkeypatch, caplog, k
     assert raised.value.cmd == ["tool"]
     assert _TimingOutPopen.last is not None and _TimingOutPopen.last.returncode == -9
     assert any("tree kill failed" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(("returncode", "logged"), [(0, False), (128, True)])
+def test_a_failing_taskkill_exit_code_is_logged(monkeypatch, caplog, returncode, logged) -> None:
+    # root-claude N4: taskkill ran with check=False and its exit code was dropped, so
+    # a kill that failed this way left no trace.
+    process = _AbortingPopen(["tool"])
+    monkeypatch.setattr("chips.process_tree.sys.platform", "win32")
+    monkeypatch.setattr(
+        "chips.process_tree.subprocess.run",
+        lambda args, **kwargs: SimpleNamespace(returncode=returncode, stderr=b"ERROR: access denied"),
+    )
+    monkeypatch.setattr(logging.getLogger("chips.process_tree"), "disabled", False)
+
+    with caplog.at_level(logging.WARNING, logger="chips.process_tree"):
+        kill_process_tree(process)
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("128" in m and "access denied" in m and "4321" in m for m in messages) is logged
+    assert process.returncode == -9, "the direct child is still killed"
 
 
 def test_a_failing_tree_kill_during_an_abort_is_logged(monkeypatch, caplog) -> None:

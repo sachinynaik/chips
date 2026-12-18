@@ -31,12 +31,20 @@ def kill_process_tree(process: subprocess.Popen[Any]) -> None:
     """
     if sys.platform == "win32":
         if process.poll() is None:
-            subprocess.run(
+            killed = subprocess.run(
                 ["taskkill.exe", "/F", "/T", "/PID", str(process.pid)],
                 capture_output=True,
                 check=False,
                 timeout=10,
             )
+            if killed.returncode != 0:
+                # Not an error for the caller: the child may simply have exited first.
+                logger.warning(
+                    "taskkill exited %s for pid %s: %s",
+                    killed.returncode,
+                    process.pid,
+                    (killed.stderr or b"").decode(errors="replace").strip(),
+                )
     else:
         try:
             # The group outlives its leader, so kill it even if the child exited.
